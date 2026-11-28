@@ -159,9 +159,8 @@ for (const kind of [1, 1111] as const) {
       database: ":memory:",
       dmRelays: [write],
       discoveryRelays: [],
-      readRelays: [write],
+      readRelays: [source],
       writeRelays: [write],
-      publicInbox: { relays: [source] },
       transport: {
         ...transport,
         publish: async (relays, event) => {

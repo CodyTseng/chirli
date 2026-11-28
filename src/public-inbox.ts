@@ -1,6 +1,6 @@
 import type { UploadFileResult } from "./blossom.js";
 import type { Event, EventTemplate } from "nostr-tools";
-import { signChecked, type Identity } from "./protocol.js";
+import { hexKey, signChecked, type Identity } from "./protocol.js";
 import {
   commandRelayURL,
   parseCommandHead,
@@ -19,9 +19,13 @@ import {
   type ThreadOptions,
 } from "./public-thread.js";
 import type { Store } from "./store.js";
-import { localReadBoundary, type Transport } from "./relay.js";
+import {
+  localReadBoundary,
+  publishDiscoveredRelays,
+  type Transport,
+} from "./relay.js";
+import type { MessagingMetadata } from "./messaging-metadata.js";
 export interface PublicInboxOptions {
-  relays: readonly string[];
   thread?: PublicThreadOptions;
 }
 export interface PublicInput {
@@ -29,14 +33,15 @@ export interface PublicInput {
   relay: string;
   conversation: string;
 }
-type Outbox = { event: Event; relays: string[] }[];
+type Outbox = { event: Event; relays: string[]; recipientRelays?: string[] }[];
 type Journal = { version: 2; outbox: Outbox };
-/** Explicit public command inbox. Never shares private message rows, conversation keys or outbox. */
+
+/** Public subscriptions on read relays, isolated from private message handling. */
 export class PublicInbox {
   private state: Journal;
   private subscriptions?: InboxSubscription;
   private running = false;
-  private kinds = "";
+  private broadSubscription?: boolean;
   private initialReady = false;
   private starting?: Promise<void>;
   private generation = 0;
@@ -48,15 +53,19 @@ export class PublicInbox {
     private identity: Identity,
     private store: Store,
     private transport: Transport,
-    options: PublicInboxOptions,
+    options: PublicInboxOptions & { relays: readonly string[] },
     private writes: string[],
     private reconnect: false | ReconnectOptions | undefined,
     private definitions: () => CommandDefinition[],
     private process: (input: PublicInput) => Promise<void>,
     private report: (error: unknown) => void,
+    private metadata?: Pick<
+      MessagingMetadata,
+      "configuredRelays" | "recipientReadRelays"
+    >,
   ) {
     if (!Array.isArray(options.relays) || !options.relays.length)
-      throw new TypeError("publicInbox.relays requires explicit relay URLs");
+      throw new TypeError("A public inbox requires nonempty readRelays");
     this.relays = [...new Set(options.relays.map(commandRelayURL))];
     this.threads = new PublicThreads(transport, this.relays, options.thread);
     const existing = store.metadata<Journal>("public-inputs");
@@ -87,46 +96,44 @@ export class PublicInbox {
     } catch {
       return false;
     }
+    const executor = this.identity.pubkey;
+    if (
+      event.tags.some(([name, target]) => name === "p" && target === executor)
+    )
+      return true;
     return this.definitions().some((definition) => {
       const result = parseCommandHead(
         event.content,
         definition.command,
-        this.identity.pubkey,
+        executor,
       );
-      if (
-        result.status !== "matched" ||
-        !matchesCommandScopes(definition.scopes ?? [], event, { relay })
-      )
-        return false;
-      if (result.qualifier !== undefined) return true;
-      const targets = new Set(
-        event.tags.filter((tag) => tag[0] === "p").map((tag) => tag[1]),
+      return (
+        result.status === "matched" &&
+        result.qualifier === executor &&
+        matchesCommandScopes(definition.scopes ?? [], event, { relay })
       );
-      return targets.size === 1 && targets.has(this.identity.pubkey);
     });
   }
-  start(kinds: number[]): Promise<void> {
-    const next = [...new Set(kinds)].sort().join(",");
+  start(commandKinds: number[]): Promise<void> {
+    // Qualified commands can target the bot without a p tag.
+    const broad = commandKinds.length > 0;
     // initialReady gates inbox initialization only. A failed REQ still needs retry even
     // on an OPEN socket; an active REQ does not become disconnected while awaiting EOSE.
     const reusable =
       this.initialReady &&
-      (this.reconnect !== false ||
-        !kinds.length ||
-        this.subscriptions?.hasUsableSubscription());
-    if (this.running && next === this.kinds && (reusable || this.starting))
+      (this.reconnect !== false || this.subscriptions?.hasUsableSubscription());
+    if (
+      this.running &&
+      broad === this.broadSubscription &&
+      (reusable || this.starting)
+    )
       return this.starting ?? Promise.resolve();
     this.subscriptions?.close();
     this.subscriptions = undefined;
     this.running = true;
-    this.kinds = next;
+    this.broadSubscription = broad;
     this.initialReady = false;
     const generation = ++this.generation;
-    if (!kinds.length) {
-      this.initialReady = true;
-      this.starting = undefined;
-      return Promise.resolve();
-    }
     const current = () =>
       this.running &&
       this.generation === generation &&
@@ -140,7 +147,11 @@ export class PublicInbox {
       transport: this.transport,
       store: this.store,
       relays: this.relays,
-      filter: { kinds, limit: 500 },
+      filter: {
+        kinds: [1, 1111],
+        ...(broad ? {} : { "#p": [this.identity.pubkey] }),
+        limit: 500,
+      },
       recovery: false,
       localReadWindow: true,
       reconnect: this.reconnect,
@@ -162,7 +173,7 @@ export class PublicInbox {
             this.running = false;
             subscription.close();
           }
-          // Otherwise retain managed automatic retries. A same-kind start after rejection
+          // Otherwise retain managed automatic retries. A same-filter start after rejection
           // can replace this unready owner, unless it has already recovered.
         }
         throw error;
@@ -263,7 +274,26 @@ export class PublicInbox {
     const event = await signChecked(this.identity, template);
     const source = this.sourceRelay(input);
     const relays = relayUnion(this.writes, source ? [source] : []);
-    this.state.outbox.push({ event, relays });
+    const recipients =
+      event.kind === 1111
+        ? [
+            ...new Set(
+              event.tags
+                .filter(
+                  ([name, key]) =>
+                    (name === "p" || name === "P") && hexKey(key),
+                )
+                .map((tag) => tag[1]),
+            ),
+          ]
+        : [];
+    const recipientRelays =
+      await this.metadata?.recipientReadRelays(recipients);
+    this.state.outbox.push({
+      event,
+      relays,
+      ...(recipientRelays?.length ? { recipientRelays } : {}),
+    });
     try {
       this.save();
     } catch (error) {
@@ -287,7 +317,30 @@ export class PublicInbox {
     const task = (async () => {
       while (this.state.outbox.length) {
         const item = this.state.outbox[0];
-        await this.transport.publish(item.relays, item.event);
+        const required = new Set(item.relays.map((url) => new URL(url).href));
+        const extra = item.recipientRelays?.filter(
+          (url) => !required.has(new URL(url).href),
+        );
+        if (extra?.length) {
+          // Recipient copies are best effort. A configured write/source relay
+          // must still accept the event before it can leave the outbox.
+          const [primary] = await Promise.allSettled([
+            Promise.resolve().then(() =>
+              this.transport.publish(item.relays, item.event),
+            ),
+            Promise.resolve().then(() =>
+              publishDiscoveredRelays(
+                this.transport,
+                extra,
+                item.event,
+                this.metadata?.configuredRelays ?? required,
+              ),
+            ),
+          ]);
+          if (primary.status === "rejected") throw primary.reason;
+        } else {
+          await this.transport.publish(item.relays, item.event);
+        }
         this.state.outbox.shift();
         try {
           this.save();

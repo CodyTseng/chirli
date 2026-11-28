@@ -113,7 +113,7 @@ test("explicit same-kind sync reopens a disconnected formerly-ready public inbox
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
     relays: [urls[0]],
-    publicInbox: { relays: [urls[0]] },
+    readRelays: [urls[0]],
     transport: network.transport,
     reconnect: false,
   });
@@ -174,7 +174,7 @@ test("one failed replica does not recycle another healthy public replica; all-do
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
     relays: urls,
-    publicInbox: { relays: urls },
+    readRelays: urls,
     transport: network.transport,
     reconnect: false,
   });

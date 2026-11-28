@@ -87,7 +87,7 @@ test("concurrent start calls share readiness and initialization failures", {
         outcomes.map((result) => result.status),
         failure ? ["rejected", "rejected"] : ["fulfilled", "fulfilled"],
       );
-      assert.equal(subscriptions, failure ? 1 : 2);
+      assert.equal(subscriptions, failure ? 1 : 3);
     } finally {
       await client.close();
     }
@@ -99,11 +99,16 @@ test("stop cancels pending initialization before a serialized restart", {
 }, async () => {
   const gate = deferred();
   let metadata = 0,
-    inbox = 0;
+    inbox = 0,
+    publicInbox = 0;
   const wire = transport({
     subscribe: (_urls, filter) => {
       if (filter.kinds?.includes(1059)) {
         inbox++;
+        return { ready: Promise.resolve(), close() {} };
+      }
+      if (filter.kinds?.includes(1111)) {
+        publicInbox++;
         return { ready: Promise.resolve(), close() {} };
       }
       metadata++;
@@ -123,6 +128,7 @@ test("stop cancels pending initialization before a serialized restart", {
     await Promise.all([initial, stopped, restarted]);
     assert.equal(metadata, 2);
     assert.equal(inbox, 1, "the canceled startup must not install an inbox");
+    assert.equal(publicInbox, 1);
   } finally {
     await client.close();
   }
@@ -386,7 +392,7 @@ test("a stopped Bot rejects DM, public, and own-copy input without consuming the
   const client = new Client({
     ...options(transport()),
     identity: owner,
-    publicInbox: { relays: [url] },
+    readRelays: [url],
   });
   client.registerCommandDefinition({
     id: "run",

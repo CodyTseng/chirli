@@ -18,6 +18,7 @@ import type { Message } from "./store.js";
 import {
   parseCommandHead,
   matchesCommandScopes,
+  matchesPublicCommandTarget,
   parseCommand,
   validateCommandDefinition,
   type BotCommandDefinition,
@@ -224,6 +225,12 @@ export class BotHandlers<S = Record<string, unknown>> {
       );
       if (
         head.status !== "matched" ||
+        ((routing.event.kind === 1 || routing.event.kind === 1111) &&
+          !matchesPublicCommandTarget(
+            routing.event,
+            executor,
+            head.qualifier,
+          )) ||
         !matchesCommandScopes(snapshot.scopes ?? [], routing.event, {
           relay: routing.relay,
         })

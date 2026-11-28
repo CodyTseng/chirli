@@ -72,8 +72,8 @@ for (const mode of ["nip17", "nip4e"] as const)
       assert.equal(result.status, "relay-accepted");
       assert.equal(
         queries.length,
-        4,
-        "three concurrent discovery reads plus a fresh flush guard",
+        5,
+        "three concurrent initial reads, the peer metadata read and a fresh flush guard",
       );
       assert.equal(
         sequence.slice(0, 3).every((item) => item.startsWith("start")),

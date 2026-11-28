@@ -24,7 +24,7 @@ const bot = new Bot({
   database: ":memory:",
   relays,
   transport,
-  publicInbox: { relays },
+  readRelays: relays,
 });
 const user = new Bot({
   signer: userSigner,
@@ -43,9 +43,14 @@ bot.command({ command: "summarize", scopes }, async (ctx) => {
   const thread = await ctx.thread({ limit: 10 });
   await ctx.reply(await summarize(thread.entries));
 });
+bot.handle(async (ctx) => {
+  if (ctx.input.kind === 1) {
+    await ctx.reply("Thanks for the message.");
+  }
+});
 let dm = "";
 user.handle((ctx) => {
-  dm = ctx.input.text;
+  if (ctx.input.kind === 14) dm = ctx.input.text;
 });
 try {
   await bot.start();
@@ -101,6 +106,35 @@ try {
   await bot.idle();
   assert.ok(publicReplies.at(-1)?.startsWith("Mock summary:"));
   console.log("kind 1111 /summarize -> application-owned mock, ancestors only");
+  const taggedNote = await userSigner.signEvent({
+    kind: 1,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [["p", bot.pubkey]],
+    content: "Hello!",
+  });
+  await wire.publish(relays, taggedNote);
+  await bot.idle();
+  assert.equal(publicReplies.at(-1), "Thanks for the message.");
+  console.log("p-tagged kind 1 note -> public kind 1111 fallback reply");
+  const replyCount = publicReplies.length;
+  const taggedComment = await userSigner.signEvent({
+    kind: 1111,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ["E", taggedNote.id, "", author],
+      ["K", "1"],
+      ["P", author],
+      ["e", taggedNote.id, "", author],
+      ["k", "1"],
+      ["p", author],
+      ["p", bot.pubkey],
+    ],
+    content: "Following up!",
+  });
+  await wire.publish(relays, taggedComment);
+  await bot.idle();
+  assert.equal(publicReplies.length, replyCount);
+  console.log("p-tagged kind 1111 comment -> no automatic fallback reply");
 } finally {
   await bot.close();
   await user.close();

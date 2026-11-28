@@ -444,7 +444,7 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
     transport,
     relays,
     writeRelays: [write],
-    publicInbox: { relays: [source] },
+    readRelays: [source],
     blossomServers: [origin],
   });
   const peer = new Bot({
@@ -557,16 +557,14 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
           event.kind === 1111 &&
           threadStructure(event).parent?.id === target.id,
       );
-      // Two identical replies may share an event ID at the same timestamp; capture both publication calls.
-      assert.equal(sent.length, 2);
+      assert.equal(sent.length, 4);
+      const routes = [[write, source], relays, [write], relays];
       for (const [index, { event, relays: destinations }] of sent.entries()) {
         assert.equal(threadStructure(event).root?.id, root.id);
         assert.equal(threadStructure(event).parent?.kind, String(target.kind));
-        // Only the active handler has trusted source relay context; delayed
-        // calls use configured write relays, including when the outbox retries.
         assert.deepEqual(
           new Set(destinations.map((url) => new URL(url).origin)),
-          new Set(index === 0 ? [write, source] : [write]),
+          new Set(routes[index]),
         );
         assert.equal(event.content, `${origin}/${hash(plain)}.bin`);
         assert.deepEqual(

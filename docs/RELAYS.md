@@ -15,11 +15,11 @@ await bot.start();
 | Role | Purpose | Default hosts |
 | --- | --- | --- |
 | `dmRelays` | Subscribe to the inbox, recover history and provide delivery fallback | relay.psstpsst.chat, nos.lol, relay.ditto.pub |
-| `readRelays` | Add relays for metadata discovery | nos.lol, relay.primal.net, relay.ditto.pub, offchain.pub |
+| `readRelays` | Subscribe to public events and advertise where others should send tagged events | nos.lol, relay.primal.net, relay.ditto.pub, offchain.pub |
 | `writeRelays` | Publish commands and account metadata | Same as `readRelays` |
-| `discoveryRelays` | Extra publication targets for public account lists | Same as `readRelays` and `writeRelays` |
+| `discoveryRelays` | Find peer relay lists and distribute public account announcements | Same as `readRelays` and `writeRelays` |
 
-Defaults are exported as `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WRITE_RELAYS` and `DEFAULT_DISCOVERY_RELAYS`. The DM and write lists must be nonempty. Pass `readRelays: []` or `discoveryRelays: []` to omit the respective role. Peer metadata lookup still queries the union of configured read, write and DM relays. The live examples map these roles to [environment variables](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md).
+Defaults are exported as `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WRITE_RELAYS` and `DEFAULT_DISCOVERY_RELAYS`. The DM and write lists must be nonempty. Pass `readRelays: []` or `discoveryRelays: []` to omit the respective role. The live examples map these roles to [environment variables](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md).
 
 ## Account announcements
 
@@ -62,7 +62,9 @@ An injected transport is application-owned. Its raw subscriptions report readine
 
 ## Own metadata and peer cache
 
-The Bot subscribes to its own verified `10044` and `10050` events. This view informs routing and key checks. Changing an advertised inbox does not reconfigure the Bot's actual subscriptions. Recreate the Bot with the new `dmRelays` to change them.
+The Bot subscribes to its own verified `10044` and `10050` events on its write and DM relays. This view informs routing and key checks. Changing an advertised inbox does not reconfigure the Bot's actual subscriptions. Recreate the Bot with the new `dmRelays` to change them.
+
+For a peer, Chirli first looks up the latest verified NIP-65 list (`10002`) on `discoveryRelays`. Both `r` tags marked `write` and unmarked `r` tags supply write relays. Lists with more than eight distinct valid write URLs are ignored. To look up the messaging key (`10044`) and DM inbox list (`10050`), Chirli makes one lookup across at most five distinct URLs, taking the peer's eligible write relays first, then the configured discovery, write and DM relays in that order. Giftwrap delivery uses the separate DM inbox list (`10050`).
 
 Peer metadata stays in memory. It can be refreshed in the background, and a newer authenticated seal can supersede cached key evidence.
 
@@ -79,9 +81,9 @@ After building, run `npm run example:local` for a two-relay loopback demo.
 
 Command startup synchronization reads the broad own-author 31992 snapshot once per write relay (bounded paging if needed), not one query per command and not remote withdrawal history. Local pending kind 5 requests retry unchanged even when relays already removed their targets. Confirmed local definitions absent from fresh snapshots do not trigger repeated withdrawals. Independent command discovery uses author-scoped 31992/5 snapshots to verify deletions across replicas. Silent relay caps/omissions cannot be detected universally.
 
-## Explicit public command inbox
+## Public listening on read relays
 
-Public kind 1/1111 subscriptions require `publicInbox:{relays:[...]}` independently of DM roles and never inherit a default public firehose. Only currently declared public kinds are subscribed. Replicas reconnect through the shared managed subscription layer; initial history is not executed; the no-EOSE fallback below uses a conservative authenticated timestamp boundary. Replies route to configured write relays and the configured source relay, not arbitrary relay hints. Public thread lookups use the explicit inbox relay set and bounded query budgets. See [public input](PUBLIC.md).
+Chirli subscribes to public kinds 1 and 1111 on `readRelays`. Without a public command it filters by the bot’s `p` tag at the relay. With public commands it also receives untagged events and checks explicit targeting locally. Set `readRelays: []` to disable public listening. Replicas reconnect through the shared managed subscription layer; initial history is not executed; the no-EOSE fallback below uses a conservative authenticated timestamp boundary. Replies route to configured write relays, the configured source relay, and the advertised NIP-65 read relays of users tagged in the reply. Public thread lookups use `readRelays` and bounded query budgets. See [public input](PUBLIC.md).
 
 ## Current subscription health and initial recovery
 

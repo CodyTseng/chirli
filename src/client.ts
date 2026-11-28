@@ -95,6 +95,14 @@ export function rejectRemovedIntakeOptions(options: object): void {
       "Use bot.use(allowlist(pubkeys)) or custom middleware instead of inboundPolicy, guards or the allowlist option",
     );
   }
+  if (
+    "publicInbox" in options &&
+    options.publicInbox &&
+    typeof options.publicInbox === "object" &&
+    "relays" in options.publicInbox
+  ) {
+    throw new TypeError("Use readRelays instead of publicInbox.relays");
+  }
 }
 
 export interface SendResult {
@@ -271,11 +279,7 @@ export class Client {
       relays: roles.dmRelays,
     };
     this.options = options;
-    this.metadataLookupRelays = relayUnion(
-      roles.readRelays,
-      roles.writeRelays,
-      roles.dmRelays,
-    );
+    this.metadataLookupRelays = relayUnion(roles.writeRelays, roles.dmRelays);
     if (!hexKey(identity.pubkey) || !options.relays.length) {
       throw new Error("Identity and at least one relay required");
     }
@@ -339,9 +343,11 @@ export class Client {
         this.coreStore,
         this.transport,
         this.metadataLookupRelays,
+        options.discoveryRelays,
         (error) => this.report(error),
         options.reconnect,
         options.metadataCache,
+        roles.readRelays,
       );
       this.keys = new EncryptionKeys(
         this.account,
@@ -396,12 +402,12 @@ export class Client {
         this.transport,
         this.options.writeRelays,
       );
-      if (options.publicInbox)
+      if (roles.readRelays.length)
         this.publicInbox = new PublicInbox(
           this.account,
           this.coreStore,
           this.transport,
-          options.publicInbox,
+          { relays: roles.readRelays, thread: options.publicInbox?.thread },
           options.writeRelays,
           options.reconnect,
           () => this.publicCommandDefinitions(),
@@ -416,6 +422,7 @@ export class Client {
             }
           },
           (error) => this.report(error),
+          this.metadata,
         );
 
       this.coreStore.recoverMessages();
@@ -1124,9 +1131,7 @@ export class Client {
       ) &&
       !this.publicInbox
     )
-      throw new TypeError(
-        "Public commands require explicit publicInbox.relays",
-      );
+      throw new TypeError("Public commands require nonempty readRelays");
     const old = this.commandDefinitions.get(snapshot.id);
     if (old && JSON.stringify(old.definition) !== JSON.stringify(snapshot))
       throw new TypeError("Conflicting command coordinate");

@@ -128,6 +128,9 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
         message ? "error" : "warning",
       );
     });
+    bot.use(async (ctx, next) => {
+      if (ctx.input.kind === 14 || ctx.input.kind === 15) await next();
+    });
     if (config.allowlist !== undefined) bot.use(allowlist(config.allowlist));
     if (config.timing)
       bot.use(async (ctx, next) => {

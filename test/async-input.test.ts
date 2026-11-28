@@ -163,7 +163,7 @@ for (const kind of [1, 1111])
         database,
         relays: urls,
         writeRelays: [write],
-        publicInbox: { relays: [source] },
+        readRelays: [source],
         transport: transport(),
       });
     let bot = make(),
@@ -270,7 +270,7 @@ test("unsigned/altered DM input, wrong accounts, IDs, wrappers and invalid publi
         signer: nsecSigner(generateSecretKey()),
         database: ":memory:",
         relays: urls,
-        publicInbox: { relays: urls },
+        readRelays: urls,
         transport: network.transport(),
       }),
     bot = make(),
@@ -353,7 +353,7 @@ test("context and delayed methods capture safe snapshots before caller mutation"
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
     relays: urls,
-    publicInbox: { relays: urls },
+    readRelays: urls,
     transport: {
       ...wire,
       publish: async (relays, event) => {

@@ -70,7 +70,6 @@ export class Bot<S = Record<string, unknown>> {
       publicInbox: options.publicInbox
         ? {
             ...options.publicInbox,
-            relays: options.publicInbox.relays.slice(),
             thread: options.publicInbox.thread
               ? { ...options.publicInbox.thread }
               : undefined,

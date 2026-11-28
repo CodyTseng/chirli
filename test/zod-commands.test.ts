@@ -38,7 +38,7 @@ function fixture(
       transport: network.transport(),
       relays: urls,
       database: ":memory:",
-      publicInbox: { relays: urls },
+      readRelays: urls,
     });
   if (entryMiddleware) bot.use(entryMiddleware);
   return {

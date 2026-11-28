@@ -181,9 +181,9 @@ Definitions and scopes describe command availability. Use `bot.use(allowlist(pub
 | `storageKey` | Optional 32-byte key for local payload encryption |
 | `relays` | Common list for each omitted relay role |
 | `dmRelays` | Receive and deliver private messages |
-| `readRelays` | Query public metadata |
+| `readRelays` | Listen for public events and advertise where others should send tagged events |
 | `writeRelays` | Publish public commands and account metadata |
-| `discoveryRelays` | Extra targets for public account announcements |
+| `discoveryRelays` | Find peer relay lists and distribute public account announcements |
 | `mode` | `nip17` by default; `nip4e` enables separate messaging keys |
 
 Use a fresh database for this pre-release storage format. Point `database` to a new path rather than replacing existing files. For subsequent restarts on this format, preserve the signer credentials, database and any storage key. `messageStorage` holds private conversation history and its diagnostic states; it defaults to `sqliteMessageStorage` in the configured database. Supply `sqliteMessageStorage('./messages.sqlite')` or implement `insert`, `query` and `updateState` to use another history backend. ID claims, outbox, keys and other internal data use `database`. Custom `Transport` implementations are also supported.
@@ -262,10 +262,10 @@ await bot.start(); // Command declarations remain automatic.
 
 ## Public input and shared context
 
-Omit `scopes` to publish `kind:14`, `kind:1` and `kind:1111`. Use an explicit list to narrow the scope. File DMs go to `bot.handle()`. Public reads require `publicInbox: {relays: [...]}`; they never use implicit default relays. `ctx.input` contains the authenticated input. `ctx.reply()` and `ctx.react()` preserve its private or public visibility, and `await ctx.thread({limit:30})` lazily loads prior context. Public context/session storage never reads private conversations.
+Omit `scopes` to publish `kind:14`, `kind:1` and `kind:1111`. Use an explicit list to narrow the scope. File DMs go to `bot.handle()`. Public input uses `readRelays`. Set `readRelays: []` for a DM-only bot and scope its commands to `kind:14`. `ctx.input` contains the authenticated input. `ctx.reply()` and `ctx.react()` preserve its private or public visibility, and `await ctx.thread({limit:30})` lazily loads prior context. Public context/session storage never reads private conversations.
 
 ```ts
-const bot = new Bot({ signer, publicInbox: { relays: publicInboxRelays } });
+const bot = new Bot({ signer, readRelays });
 bot.command(
   { command: "ping" },
   async (ctx) => {

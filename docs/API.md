@@ -34,9 +34,10 @@ Construct the Bot and register handlers before calling `start()`. `start()` reso
 | `transportOptions` | Default WebSocket timeouts and query concurrency |
 | `relays` | Nonempty shorthand for each omitted relay role |
 | `dmRelays` | Inbox/delivery role; nonempty |
-| `readRelays` | Metadata discovery role; `[]` is allowed |
+| `readRelays` | Listen for public events and advertise where to send tagged events; `[]` disables public listening |
 | `writeRelays` | Public metadata/command role; nonempty |
-| `discoveryRelays` | Extra recipients for public account announcements; `[]` disables this extra fan-out |
+| `discoveryRelays` | Find peers' NIP-65 relay lists and distribute public account announcements; `[]` omits this role |
+| `publicInbox` | Optional `thread` settings for public thread lookups. See [public input](PUBLIC.md). |
 | `blossomServers` | Ordered upload servers; defaults to `https://blossom.jumble.social/`; `[]` disables file uploads |
 | `blossomDownloadOrigins` | Additional trusted HTTPS origins for uploaded blob URLs and incoming attachment downloads |
 | `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `psstpsst.sqlite.attachments` for an in-memory database |
@@ -74,7 +75,7 @@ await bot.start();
 const uri = `nostr:${npubEncode(bot.pubkey)}`;
 ```
 
-Concurrent start calls share readiness/failure; a start during stop waits for teardown. Startup requires one ready DM replica, while command reconciliation requires every write relay. Other DM replicas can continue recovering. History scans may report incomplete coverage without failing startup. Start does not await every business handler.
+Concurrent start calls share readiness/failure; a start during stop waits for teardown. Startup requires one ready DM replica and, when `readRelays` is nonempty, one ready public replica. Command reconciliation requires every write relay. Other DM replicas can continue recovering. History scans may report incomplete coverage without failing startup. Start does not await every business handler.
 
 `idle()` is not a remote synchronization or delivery barrier. `idle()`, `stop()` and `close()` reject inside message handlers because they would wait on themselves. Use `requestStop()` there, then drain outside the handler. Once stopping begins, new intake is ignored and `bot.receive()` returns `false` without consuming the ID. Work already queued for processing can finish; inputs still being decrypted are not admitted after stop.
 
@@ -82,10 +83,10 @@ Await application-owned sends and stop/await application timers before closing B
 
 ## Event processing flow
 
-1. **Verify.** For a DM, unwrap the envelope and verify its signatures, canonical rumor ID, sender and recipient, then check its authenticated timestamp against first activation. For a public note or comment, verify the signed event and check its configured source relay, structure, command target and scope. Invalid or ineligible input stops here; it claims nothing and runs no middleware, command or fallback.
+1. **Verify.** For a DM, unwrap the envelope and verify its signatures, canonical rumor ID, sender and recipient, then check its authenticated timestamp against first activation. For a public note or comment, verify the signed event, its configured source relay and structure, then check for a `p` tag targeting the bot or an explicitly qualified scoped command. Invalid or ineligible input stops here before claims or middleware.
 2. **Claim.** Atomically insert the canonical ID in the account/mode's SQLite store: the inner rumor ID for a DM, or the signed event ID for public input. A duplicate stops before middleware. Eligible public history still stops after claiming its ID; a later live copy does not run. Incoming DM recovery and live delivery use the same admission rule. Eligible outgoing self copies can populate private history without middleware.
 3. **Run middleware once.** An eligible input enters its conversation or public-root queue. Middleware runs in registration order; put `bot.use(allowlist(pubkeys))` first to restrict everything downstream. Returning without `next()` stops routing. If the chain throws, the error is reported through the applicable error handler. In either case the ID stays claimed; reconnect and restart do not reopen it.
-4. **Route.** When middleware reaches routing, a DM is saved to private conversation history and can notify receipt observers. Public input has no stored body or conversation history. The SDK invokes the matching scoped command (including argument checks and any command-specific authorization), or the DM fallback if no command matches. The claim is already durable: a crash can leave a callback partially executed or prevent it from running at all.
+4. **Route.** When middleware reaches routing, a DM is saved to private conversation history and can notify receipt observers. Public input has no stored body or conversation history. The SDK invokes the matching scoped command, including argument checks and command-specific authorization. Otherwise it calls `handle()` for an admitted event. The claim is already durable, so a crash can leave a callback partially executed or prevent it from running at all.
 5. **Publish outgoing events separately.** Sends, replies and reactions are stored before publication. Startup, reconnect or `flushOutbox()` can retry that exact signed event, not the incoming callback. Relay acceptance does not confirm delivery or reading.
 
 ## Processing and observations
@@ -100,7 +101,7 @@ const unobserve = bot.observe((message) => {
 });
 ```
 
-`handle()` registers the handler for messages with no matching command. It receives the same context as command handlers and can be registered before or after commands. Each Bot has one fallback. Call the returned unsubscribe function before registering a replacement.
+`handle()` registers the fallback for DMs and [tagged public events](PUBLIC.md#handle-tagged-public-events). It receives the same context as command handlers and can be registered before or after commands. Each Bot has one fallback. Call the returned unsubscribe function before registering a replacement.
 
 `observe()` subscribes to newly admitted DMs retained in local conversation history, using detached copies. It runs once routing is reached and does not control command matching or completion.
 
@@ -259,7 +260,7 @@ Routing calls the first matching command with `(ctx, args)`. If none matches, it
 
 When args is a Zod 4 object, TypeScript infers its validated output in a separate handler-only ctx.args and the existing second handler parameter. The middleware context is not mutated; its property descriptors, methods and shared session are retained on the handler view. Ordinary middleware/fallback Context has no args. Required values are present, optional values include `undefined`, and enum values use the declared choices. For a definition stored in a separate variable, use `as const satisfies BotCommandDefinition` to preserve its literal types. A dynamic definition exposes unknown argument values until narrowed.
 
-The published `d` equals the command name; custom `id` and the old string shorthand are rejected. Omit `scopes` to use `["kind:14", "kind:1", "kind:1111"]`. An explicit list replaces the defaults and must contain at least one supported kind. Duplicate kinds are rejected. Public kinds require `publicInbox.relays`. Kind 15 files go through middleware and `handle()` because their content is an attachment URL. `authorize(ctx, invocation)` controls execution independently of public metadata.
+The published `d` equals the command name; custom `id` and the old string shorthand are rejected. Omit `scopes` to use `["kind:14", "kind:1", "kind:1111"]`. An explicit list replaces the defaults and must contain at least one supported kind. Duplicate kinds are rejected. Public kinds require nonempty `readRelays`. Kind 15 files go through middleware and `handle()` because their content is an attachment URL. `authorize(ctx, invocation)` controls execution independently of public metadata.
 
 `ctx.input` and `await ctx.thread({limit})` work across private and public input. `ctx.reply()` and `ctx.react()` stay encrypted for private input and publish kind 1111 and kind 7, respectively, for public input. Use Bot methods for receipt observation and local private history inspection. See [public inputs and threads](PUBLIC.md) for explicit inbox configuration, target rules and coverage limits.
 
@@ -323,7 +324,7 @@ async function processJob(event: Event | Rumor) {
 
 The application supplies `jobs` and `applicationProcessor`; Chirli does not schedule or retain jobs. Import `Rumor` from `chirli` and `Event` from `nostr-tools`. Run `npm run example:async-reply` for a fully offline three-kind example.
 
-Public events are cloned and independently reverified on every call, including IDs, signatures, eligible kind and thread structure. A retained full signed event works after completion/restart. The SDK stores no public input body or source relay for delayed calls. Delayed replies and reactions use configured write relays only; immediate handler calls can also use the configured inbox relay that delivered the input. Neither path trusts relay hints from tags. Thread queries use the configured public inbox. The public inbox must be configured.
+Public events are cloned and independently reverified on every call, including IDs, signatures, eligible kind and thread structure. A retained full signed event works after completion/restart. The SDK stores no public input body or source relay for delayed calls. Delayed replies use configured write relays and the tagged users' advertised read relays. Delayed reactions use configured write relays. Immediate handler calls can also use the configured inbox relay that delivered the input. Thread queries use `readRelays`. See [public reply routing](PUBLIC.md#shared-context-and-privacy).
 
 A rumor has no standalone signature. The SDK requires an exact match with the current account/mode's persisted authenticated incoming DM record: hash, canonical fields/tags, sender, recipient, private conversation, text, timestamp and reply reference. Missing records, outgoing self copies, other accounts, changed rumors and outer envelopes are rejected. Reopen with the same signer, database, message backend, mode and any storage key; retaining a rumor alone cannot reconstruct its authentication. DM thread context remains anchored to the saved trigger and excludes later conversation entries.
 

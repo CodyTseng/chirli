@@ -1,6 +1,6 @@
 # Bots you can run and leave online
 
-These programs connect to DM relays and keep listening until Ctrl+C/SIGTERM. No environment variables are required for a new bot:
+These programs handle DMs and keep listening until Ctrl+C/SIGTERM. Their shared middleware ignores public events received on read relays. No environment variables are required for a new bot:
 
 ```sh
 npm ci --ignore-scripts

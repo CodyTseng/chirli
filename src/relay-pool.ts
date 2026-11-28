@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { isIP } from "node:net";
 import {
   AbstractRelay,
   type Subscription as NostrSubscription,
@@ -10,6 +11,24 @@ import {
   type Filter,
 } from "nostr-tools";
 import { RelayError } from "./errors.js";
+import {
+  isPublicRelayAddress,
+  nonPublicRelayError,
+  publicRelayLookup,
+} from "./public-relay-address.js";
+
+function openPublicRelaySocket(url: string) {
+  // Node skips its lookup hook for address literals.
+  const hostname = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  if (isIP(hostname) && !isPublicRelayAddress(hostname)) {
+    throw nonPublicRelayError();
+  }
+  return new WebSocket(url, {
+    maxPayload: 1024 * 1024,
+    agent: false,
+    lookup: publicRelayLookup,
+  });
+}
 
 export interface RelayTimeouts {
   connectionTimeoutMs: number;
@@ -133,7 +152,7 @@ class LibraryRelay extends AbstractRelay {
   }
 }
 
-/** One nostr-tools physical relay per exact URL. Durable retries belong to InboxSubscription. */
+/** Pool by relay URL and connection policy. Durable retries belong to InboxSubscription. */
 export class RelayPool {
   private connections = new Map<string, Connection>();
   private closed = false;
@@ -156,13 +175,14 @@ export class RelayPool {
     }
   }
 
-  acquire(url: string, consumer: Consumer): RelayLease {
+  acquire(url: string, consumer: Consumer, publicOnly = false): RelayLease {
     if (this.closed) throw this.error(url, "RELAY_CLOSED");
     const key = new URL(url).href;
-    let connection = this.connections.get(key);
+    const poolKey = publicOnly ? `public:${key}` : key;
+    let connection = this.connections.get(poolKey);
     if (!connection) {
-      connection = this.connect(key);
-      this.connections.set(key, connection);
+      connection = this.connect(key, poolKey, publicOnly);
+      this.connections.set(poolKey, connection);
     }
     const current = connection;
     clearTimeout(current.idle);
@@ -254,12 +274,16 @@ export class RelayPool {
     });
   }
 
-  private connect(url: string): Connection {
+  private connect(
+    url: string,
+    poolKey: string,
+    publicOnly: boolean,
+  ): Connection {
     let socket: WebSocket | undefined;
     let opened = false;
     let connection!: Connection;
     let networkError: RelayError | undefined;
-    const factory = this.createSocket;
+    const factory = publicOnly ? openPublicRelaySocket : this.createSocket;
     // Public injection preserves exact handshake routing despite AbstractRelay URL normalization.
     const Socket = class {
       static OPEN = WebSocket.OPEN;
@@ -356,8 +380,8 @@ export class RelayPool {
       connection.failed = true;
       clearTimeout(connection.idle);
       clearTimeout(connection.authTimer);
-      if (this.connections.get(url) === connection)
-        this.connections.delete(url);
+      if (this.connections.get(poolKey) === connection)
+        this.connections.delete(poolKey);
       abort.abort();
       // Notify first, so owned subscriptions clear the library's EOSE timer before close.
       for (const user of [...connection.users]) {

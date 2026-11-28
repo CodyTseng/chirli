@@ -3,6 +3,7 @@ import { verifyEvent } from "nostr-tools";
 import { hexKey, validTimestamp } from "./protocol.js";
 import { messagingMetadata, standardRelays } from "./metadata.js";
 import { InboxSubscription, type ReconnectOptions } from "./inbox.js";
+import { advertisedRelays, relayUnion } from "./relay-roles.js";
 import type { Store } from "./store.js";
 import type { Transport } from "./relay.js";
 
@@ -20,6 +21,8 @@ interface Entry {
 
 const newer = (a: Event, b: Event) =>
   a.created_at > b.created_at || (a.created_at === b.created_at && a.id < b.id);
+const MAX_ADVERTISED_RELAYS_PER_ROLE = 8;
+const MAX_PEER_METADATA_RELAYS = 5;
 
 export class MessagingMetadata {
   private own = new Map<number, Event>();
@@ -37,17 +40,25 @@ export class MessagingMetadata {
   private negative: number;
   private stale: number;
   private capacity: number;
+  readonly configuredRelays: ReadonlySet<string>;
   onOwnEvent?: (event: Event) => Promise<void>;
 
   constructor(
     private pubkey: string,
     private store: Store,
     private transport: Transport,
-    private relays: string[],
+    private ownMetadataRelays: string[],
+    private discoveryRelays: string[],
     private error: (error: unknown) => void,
     private reconnect: false | ReconnectOptions | undefined,
     private options: false | MetadataCacheOptions = {},
+    otherConfiguredRelays: string[] = [],
   ) {
+    this.configuredRelays = new Set(
+      [...ownMetadataRelays, ...discoveryRelays, ...otherConfiguredRelays].map(
+        (url) => new URL(url).href,
+      ),
+    );
     this.ttl = options === false ? 0 : (options.ttlMs ?? 600000);
     this.negative = options === false ? 0 : (options.negativeTtlMs ?? 30000);
     this.stale = options === false ? 0 : (options.maxStaleMs ?? 86400000);
@@ -120,7 +131,7 @@ export class MessagingMetadata {
       this.watcher = new InboxSubscription({
         transport: this.transport,
         store: this.store,
-        relays: this.relays,
+        relays: this.ownMetadataRelays,
         filter: {
           authors: [this.pubkey],
           kinds: [10044, 10050, 4454],
@@ -172,7 +183,7 @@ export class MessagingMetadata {
         peer,
         kinds,
         this.transport,
-        this.relays,
+        this.ownMetadataRelays,
       );
       for (const event of events) {
         this.rememberOwn(event);
@@ -272,17 +283,52 @@ export class MessagingMetadata {
     }
   }
 
+  async recipientReadRelays(recipients: string[]) {
+    const announcements = await this.discoverRelayLists(recipients);
+    const results = recipients.map((peer) => {
+      const event = announcements.find((event) => event.pubkey === peer);
+      const relays = advertisedRelays(event?.tags ?? [], "read");
+      return relays.length <= MAX_ADVERTISED_RELAYS_PER_ROLE ? relays : [];
+    });
+    return relayUnion(...results);
+  }
+
+  private discoverRelayLists(recipients: string[]) {
+    return this.discoveryRelays.length
+      ? messagingMetadata(
+          recipients,
+          [10002],
+          this.transport,
+          this.discoveryRelays,
+        ).catch(() => [])
+      : Promise.resolve([]);
+  }
+
+  private async queryPeer(peer: string) {
+    const [announcement] = await this.discoverRelayLists([peer]);
+    const writeRelays = advertisedRelays(announcement?.tags ?? [], "write");
+    const peerWrites =
+      writeRelays.length <= MAX_ADVERTISED_RELAYS_PER_ROLE ? writeRelays : [];
+    const relays = relayUnion(
+      peerWrites,
+      this.discoveryRelays,
+      this.ownMetadataRelays,
+    ).slice(0, MAX_PEER_METADATA_RELAYS);
+    return messagingMetadata(
+      peer,
+      [10044, 10050],
+      this.transport,
+      relays,
+      peerWrites.length ? this.configuredRelays : undefined,
+    );
+  }
+
   private fetch(peer: string) {
     const existing = this.flights.get(peer);
     if (existing) {
       return existing;
     }
-    const task = messagingMetadata(
-      peer,
-      [10044, 10050],
-      this.transport,
-      this.relays,
-    )
+    const task = this.queryPeer(peer)
       .then((events) => {
         const previous = this.peers.get(peer),
           selected = new Map<number, Event>();

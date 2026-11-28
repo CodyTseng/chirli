@@ -15,7 +15,7 @@ const bot = new Bot({
   signer,
   database: ":memory:",
   relays,
-  publicInbox: { relays },
+  readRelays: relays,
   transport: network.transport(),
 });
 const user = new Bot({
@@ -26,7 +26,7 @@ const user = new Bot({
 });
 let privateReply = "";
 user.handle((ctx) => {
-  privateReply = ctx.input.text;
+  if (ctx.input.kind === 14) privateReply = ctx.input.text;
 });
 bot.command(
   { command: "work", scopes: ["kind:14", "kind:1", "kind:1111"] },

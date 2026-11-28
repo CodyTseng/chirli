@@ -63,7 +63,7 @@ async function fixture() {
     database,
     sender,
     make: () =>
-      new Bot({ signer, database, relays, publicInbox: { relays }, transport }),
+      new Bot({ signer, database, relays, readRelays: relays, transport }),
     async dispose() {
       await signer.close();
       await rm(directory, { recursive: true, force: true });

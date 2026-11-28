@@ -16,7 +16,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { parseEnv } from "node:util";
-import { generateSecretKey, getPublicKey, type Message } from "../src/index.js";
+import {
+  generateSecretKey,
+  getPublicKey,
+  type Message,
+  WebSocketTransport,
+} from "../src/index.js";
 import { configuration } from "../examples/live/config.js";
 import { testRelay } from "./relay.js";
 import { mockBunker } from "./bunker.js";
@@ -192,6 +197,22 @@ async function fixture(
       file,
       botPubkey,
       ownGenerated,
+      async publishTaggedNote(text: string) {
+        const wire = new WebSocketTransport(1000);
+        try {
+          await wire.publish(
+            [relay.url],
+            await identity.sign({
+              kind: 1,
+              created_at: Math.floor(Date.now() / 1000),
+              tags: [["p", botPubkey]],
+              content: text,
+            }),
+          );
+        } finally {
+          wire.close();
+        }
+      },
       get output() {
         return runner.output;
       },
@@ -470,12 +491,21 @@ test("actual session runner preserves state across process restart and does not 
 test("actual notes runner reads persistent local history after process restart", async () => {
   const demo = await fixture("notes");
   try {
+    await demo.publishTaggedNote(
+      "This is a public mention from an allowed user.",
+    );
     assert.equal(
       await demo.request("/remember apples"),
       "Saved in local DM history.",
     );
     assert.match(await demo.request("/notes"), /- apples/);
     await demo.restart();
+    assert.ok(
+      ![...demo.relay.events.values()].some(
+        (event) => event.kind === 1111 && event.pubkey === demo.botPubkey,
+      ),
+      "the DM-only runner does not reply to a public mention",
+    );
     assert.match(await demo.request("/notes"), /- apples/);
   } finally {
     await demo.close();

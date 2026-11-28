@@ -12,7 +12,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { commentReply } from "../src/public-thread.js";
 const urls = ["ws://revision-memory.invalid"];
 for (const initial of [false, true])
-  test(`merged command synchronization includes registrations during EOSE (${initial ? "existing public inbox" : "first public kind"})`, async () => {
+  test(`merged command synchronization includes registrations during public command EOSE (${initial ? "existing DM command" : "empty catalog"})`, async () => {
     const network = new MemoryRelay(),
       wire = network.transport(),
       filters: number[][] = [];
@@ -49,10 +49,10 @@ for (const initial of [false, true])
       database: ":memory:",
       relays: urls,
       transport,
-      publicInbox: { relays: urls },
+      readRelays: urls,
     });
     if (initial)
-      bot.command({ command: "initial", scopes: ["kind:1"] }, () => {});
+      bot.command({ command: "initial", scopes: ["kind:14"] }, () => {});
     try {
       await bot.start();
       block = true;
@@ -143,7 +143,7 @@ test("stop cancels the coalesced EOSE synchronization without reopening subscrip
     ...wire,
     subscribe: (relays, filter, receive, disconnect) => {
       const sub = wire.subscribe(relays, filter, receive, disconnect);
-      if (filter.kinds?.includes(1)) {
+      if (filter.kinds?.includes(1) && !filter["#p"]) {
         publicSubscriptions++;
         entered();
         return { close: () => sub.close(), ready: gate.then(() => sub.ready) };
@@ -156,7 +156,7 @@ test("stop cancels the coalesced EOSE synchronization without reopening subscrip
     database: ":memory:",
     relays: urls,
     transport,
-    publicInbox: { relays: urls },
+    readRelays: urls,
   });
   try {
     await bot.start();

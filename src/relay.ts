@@ -32,6 +32,47 @@ export interface Transport {
   close(): void;
 }
 
+const discoveredQueries = new WeakMap<
+  Transport,
+  (
+    relays: string[],
+    filter: Filter,
+    configured: ReadonlySet<string>,
+  ) => Promise<Event[]>
+>();
+/** Apply the built-in socket policy only to unconfigured, peer-advertised queries. */
+export function queryDiscoveredRelays(
+  transport: Transport,
+  relays: string[],
+  filter: Filter,
+  configured: ReadonlySet<string>,
+): Promise<Event[]> {
+  const query = discoveredQueries.get(transport);
+  return query
+    ? query(relays, filter, configured)
+    : transport.query(relays, filter);
+}
+
+const discoveredPublications = new WeakMap<
+  Transport,
+  (
+    relays: string[],
+    event: Event,
+    configured: ReadonlySet<string>,
+  ) => Promise<void>
+>();
+export function publishDiscoveredRelays(
+  transport: Transport,
+  relays: string[],
+  event: Event,
+  configured: ReadonlySet<string>,
+): Promise<void> {
+  const publish = discoveredPublications.get(transport);
+  return publish
+    ? publish(relays, event, configured)
+    : transport.publish(relays, event);
+}
+
 // Internal optional capability: a custom Transport without a socket probe stays unknown.
 const socketProbes = new WeakMap<Transport, (relay: string) => boolean>();
 export function physicalConnectionState(
@@ -143,6 +184,12 @@ export class WebSocketTransport implements Transport {
     this.timeouts = Object.freeze(timeouts);
     this.timeoutMs = timeouts.eoseTimeoutMs;
     this.pool = new RelayPool(timeouts, sign);
+    discoveredQueries.set(this, (relays, filter, configured) =>
+      this.queryMode(relays, filter, configured),
+    );
+    discoveredPublications.set(this, (relays, event, configured) =>
+      this.publishMode(relays, event, configured),
+    );
     socketProbes.set(this, (url) => this.pool.isConnected(url));
     managedSubscribers.set(this, (mode, relays, filter, receive, disconnect) =>
       this.subscribeMode(relays, filter, receive, disconnect, mode),
@@ -203,6 +250,7 @@ export class WebSocketTransport implements Transport {
     onDisconnect: ((error: Error) => void) | undefined,
     mode: "strict" | "inbox" | "requests",
     onAttempt?: () => void,
+    publicOnly = false,
   ): Subscription {
     const closers: (() => void)[] = [];
     let stopped = false;
@@ -384,14 +432,14 @@ export class WebSocketTransport implements Transport {
               resolve();
             });
             try {
-              lease = this.pool.acquire(url, {
+              const consumer = {
                 failed: fail,
                 authenticating: waitAuth,
                 authenticated: request,
-                rawEvent: (incoming) => {
+                rawEvent: (incoming: string) => {
                   if (incoming === id) rawCount++;
                 },
-                wireEose: (incoming) => {
+                wireEose: (incoming: string) => {
                   if (
                     incoming !== id ||
                     ended ||
@@ -403,7 +451,8 @@ export class WebSocketTransport implements Transport {
                   live = true;
                   boundary = undefined;
                 },
-              });
+              };
+              lease = this.pool.acquire(url, consumer, publicOnly);
               void lease.ready.then(request, fail);
             } catch (failure) {
               fail(
@@ -480,6 +529,14 @@ export class WebSocketTransport implements Transport {
   }
 
   async query(relays: string[], filter: Filter): Promise<Event[]> {
+    return this.queryMode(relays, filter);
+  }
+
+  private async queryMode(
+    relays: string[],
+    filter: Filter,
+    configured?: ReadonlySet<string>,
+  ): Promise<Event[]> {
     if (!relays.length) {
       throw new Error("No discovery relays");
     }
@@ -503,6 +560,7 @@ export class WebSocketTransport implements Transport {
               () => {
                 events.length = 0;
               },
+              configured !== undefined && !configured.has(new URL(relay).href),
             );
             await sub.ready;
             this.timing("query", relay, filter.kinds ?? [], start);
@@ -533,112 +591,125 @@ export class WebSocketTransport implements Transport {
   }
 
   async publish(relays: string[], event: Event): Promise<void> {
+    return this.publishMode(relays, event);
+  }
+
+  private async publishMode(
+    relays: string[],
+    event: Event,
+    configured?: ReadonlySet<string>,
+  ): Promise<void> {
     if (!relays.length) throw new Error("No delivery relays");
-    await Promise.any(
-      [...new Set(relays)].map(
-        (url) =>
-          new Promise<void>((resolve, reject) => {
-            const start = performance.now();
-            let settled = false,
-              generation = 0,
-              attempted = false,
-              authRetries = 0,
-              lease: RelayLease | undefined;
-            let authTimer: ReturnType<typeof setTimeout> | undefined,
-              hardTimer: ReturnType<typeof setTimeout> | undefined;
-            const error = (code: RelayError["code"], reason?: string) =>
-              new RelayError("Relay publication failed", {
-                relay: url,
-                operation: code.startsWith("RELAY_AUTH") ? "auth" : "publish",
-                code,
-                reason,
-                eventKind: event.kind,
-              });
-            const finish = (failure?: Error) => {
-              if (settled) return;
-              settled = true;
-              clearTimeout(authTimer);
-              clearTimeout(hardTimer);
-              lease?.release();
-              this.timing("publish", url, [event.kind], start, failure);
-              failure ? reject(failure) : resolve();
-            };
-            const waitAuth = () => {
-              if (settled) return;
-              generation++;
-              authTimer ??= setTimeout(
-                () => finish(error("RELAY_AUTH_TIMEOUT")),
-                this.timeouts.authTimeoutMs,
-              );
-            };
-            const publish = (afterAuth = false) => {
-              if (settled || !lease) return;
-              hardTimer ??= setTimeout(
-                () => finish(error("RELAY_ACK_TIMEOUT")),
-                Math.min(
-                  2147483647,
-                  this.timeouts.publishTimeoutMs + this.timeouts.authTimeoutMs,
-                ),
-              );
-              if (lease?.authenticating) {
-                waitAuth();
-                return;
-              }
-              clearTimeout(authTimer);
-              authTimer = undefined;
-              const replay = afterAuth && attempted;
-              if (replay && authRetries++ >= 1) {
-                finish(error("RELAY_AUTH_REQUIRED"));
-                return;
-              }
-              attempted = true;
-              const attempt = ++generation;
-              void lease.publish(event, replay).then(
-                () => {
-                  if (attempt === generation) finish();
-                },
-                (failure) => {
-                  if (settled || attempt !== generation) return;
-                  const reason =
-                    failure instanceof Error ? failure.message : "";
-                  if (this.sign && reason.startsWith("auth-required:")) {
-                    if (authRetries >= 1)
-                      finish(error("RELAY_AUTH_REQUIRED", reason));
-                    else waitAuth();
-                    return;
-                  }
-                  finish(
-                    error(
-                      reason === "publish timed out"
-                        ? "RELAY_ACK_TIMEOUT"
-                        : reason.startsWith("auth-required:")
-                          ? "RELAY_AUTH_REQUIRED"
-                          : "RELAY_EVENT_REJECTED",
-                      reason,
-                    ),
-                  );
-                },
-              );
-            };
-            try {
-              lease = this.pool.acquire(url, {
+    const attempts = [...new Set(relays)].map(
+      (url) =>
+        new Promise<void>((resolve, reject) => {
+          const start = performance.now();
+          let settled = false,
+            generation = 0,
+            attempted = false,
+            authRetries = 0,
+            lease: RelayLease | undefined;
+          let authTimer: ReturnType<typeof setTimeout> | undefined,
+            hardTimer: ReturnType<typeof setTimeout> | undefined;
+          const error = (code: RelayError["code"], reason?: string) =>
+            new RelayError("Relay publication failed", {
+              relay: url,
+              operation: code.startsWith("RELAY_AUTH") ? "auth" : "publish",
+              code,
+              reason,
+              eventKind: event.kind,
+            });
+          const finish = (failure?: Error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(authTimer);
+            clearTimeout(hardTimer);
+            lease?.release();
+            this.timing("publish", url, [event.kind], start, failure);
+            failure ? reject(failure) : resolve();
+          };
+          const waitAuth = () => {
+            if (settled) return;
+            generation++;
+            authTimer ??= setTimeout(
+              () => finish(error("RELAY_AUTH_TIMEOUT")),
+              this.timeouts.authTimeoutMs,
+            );
+          };
+          const publish = (afterAuth = false) => {
+            if (settled || !lease) return;
+            hardTimer ??= setTimeout(
+              () => finish(error("RELAY_ACK_TIMEOUT")),
+              Math.min(
+                2147483647,
+                this.timeouts.publishTimeoutMs + this.timeouts.authTimeoutMs,
+              ),
+            );
+            if (lease?.authenticating) {
+              waitAuth();
+              return;
+            }
+            clearTimeout(authTimer);
+            authTimer = undefined;
+            const replay = afterAuth && attempted;
+            if (replay && authRetries++ >= 1) {
+              finish(error("RELAY_AUTH_REQUIRED"));
+              return;
+            }
+            attempted = true;
+            const attempt = ++generation;
+            void lease.publish(event, replay).then(
+              () => {
+                if (attempt === generation) finish();
+              },
+              (failure) => {
+                if (settled || attempt !== generation) return;
+                const reason = failure instanceof Error ? failure.message : "";
+                if (this.sign && reason.startsWith("auth-required:")) {
+                  if (authRetries >= 1)
+                    finish(error("RELAY_AUTH_REQUIRED", reason));
+                  else waitAuth();
+                  return;
+                }
+                finish(
+                  error(
+                    reason === "publish timed out"
+                      ? "RELAY_ACK_TIMEOUT"
+                      : reason.startsWith("auth-required:")
+                        ? "RELAY_AUTH_REQUIRED"
+                        : "RELAY_EVENT_REJECTED",
+                    reason,
+                  ),
+                );
+              },
+            );
+          };
+          try {
+            lease = this.pool.acquire(
+              url,
+              {
                 failed: finish,
                 authenticating: waitAuth,
                 authenticated: () => publish(true),
                 rawEvent: () => {},
                 wireEose: () => {},
-              });
-              void lease.ready.then(() => publish(), finish);
-            } catch (failure) {
-              finish(
-                failure instanceof RelayError
-                  ? failure
-                  : error("RELAY_CONNECTION_FAILED"),
-              );
-            }
-          }),
-      ),
+              },
+              configured !== undefined && !configured.has(new URL(url).href),
+            );
+            void lease.ready.then(() => publish(), finish);
+          } catch (failure) {
+            finish(
+              failure instanceof RelayError
+                ? failure
+                : error("RELAY_CONNECTION_FAILED"),
+            );
+          }
+        }),
     );
+    // A public reply also fans out to notification relays. Let each attempt
+    // finish before returning, while still accepting a single positive ACK.
+    if (configured !== undefined) await Promise.allSettled(attempts);
+    return Promise.any(attempts);
   }
 
   close() {

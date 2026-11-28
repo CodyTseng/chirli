@@ -5,27 +5,31 @@ import {
   validTimestamp,
   type Identity,
 } from "./protocol.js";
-import type { Transport } from "./relay.js";
+import { queryDiscoveredRelays, type Transport } from "./relay.js";
 
 export async function messagingMetadata(
-  peer: string,
+  peer: string | string[],
   kinds: number[],
   transport: Transport,
   relays: string[],
+  configuredRelays?: ReadonlySet<string>,
 ): Promise<Event[]> {
-  if (!hexKey(peer)) {
+  const authors = typeof peer === "string" ? [peer] : peer;
+  if (!authors.every(hexKey)) {
     throw new Error("Invalid peer identity");
   }
-  const events = await transport.query(relays, {
-    kinds,
-    authors: [peer],
-  });
+  if (!authors.length) return [];
+  const identities = new Set(authors);
+  const filter = { kinds, authors };
+  const events = await (configuredRelays
+    ? queryDiscoveredRelays(transport, relays, filter, configuredRelays)
+    : transport.query(relays, filter));
   return events
     .filter((event) => {
       try {
         return (
           kinds.includes(event.kind) &&
-          event.pubkey === peer &&
+          identities.has(event.pubkey) &&
           validTimestamp(event.created_at) &&
           verifyEvent(JSON.parse(JSON.stringify(event)))
         );

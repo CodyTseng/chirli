@@ -715,6 +715,19 @@ export function parseCommandHead(
   };
 }
 
+/** Public unqualified commands must target this executor alone. */
+export function matchesPublicCommandTarget(
+  event: Pick<CommandEvent, "tags">,
+  executor: string,
+  qualifier: string | undefined,
+): boolean {
+  if (qualifier !== undefined) return qualifier === executor;
+  const targets = new Set(
+    event.tags.filter((tag) => tag[0] === "p").map((tag) => tag[1]),
+  );
+  return targets.size === 1 && targets.has(executor);
+}
+
 export function parseCommand(
   input: CommandDefinition,
   event: CommandEvent,

@@ -24,6 +24,23 @@ export function relayUnion(...groups: readonly string[][]): string[] {
   return [...values.values()];
 }
 
+/** NIP-65 relay hints for a role, preserving the order of the first occurrence. */
+export function advertisedRelays(
+  tags: string[][],
+  role: "read" | "write",
+): string[] {
+  return relayUnion(
+    tags
+      .filter(
+        ([name, url, marker]) =>
+          name === "r" &&
+          (marker === undefined || marker === role) &&
+          websocketURL(url),
+      )
+      .map((tag) => tag[1]),
+  );
+}
+
 export function relayRoles(input: {
   relays?: string[];
   dmRelays?: string[];

@@ -344,7 +344,7 @@ test("synchronous transport startup failures leave the client restartable", asyn
   try {
     await assert.rejects(client.start(), /startup failed/);
     await client.start();
-    assert.equal(subscriptions, 3);
+    assert.equal(subscriptions, 4);
   } finally {
     await client.close();
   }

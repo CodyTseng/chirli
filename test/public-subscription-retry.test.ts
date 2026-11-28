@@ -42,7 +42,7 @@ test("same-kind command sync really subscribes again after initial EOSE rejectio
   const transport: Transport = {
     ...wire,
     subscribe: (relays, filter, receive, disconnect) => {
-      if (filter.kinds?.includes(1) && ++attempts === 1)
+      if (filter.kinds?.includes(1) && !filter["#p"] && ++attempts === 1)
         return {
           ready: Promise.reject(new Error("local EOSE failure")),
           close() {},
@@ -54,7 +54,7 @@ test("same-kind command sync really subscribes again after initial EOSE rejectio
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
     relays: urls,
-    publicInbox: { relays: urls },
+    readRelays: urls,
     transport,
     reconnect: false,
   });
@@ -87,7 +87,7 @@ test("same-kind command sync really subscribes again after initial EOSE rejectio
   }
 });
 
-test("same-kind callers wait on shared readiness, and a stale rejected owner cannot close its replacement", async () => {
+test("same-filter callers share readiness, and a stale tagged subscription cannot close its broad replacement", async () => {
   const identity = localNip17Identity(),
     author = localNip17Identity(),
     network = new MemoryRelay(),
@@ -127,8 +127,8 @@ test("same-kind callers wait on shared readiness, and a stale rejected owner can
     () => {},
   );
   try {
-    const first = inbox.start([1]);
-    assert.equal(inbox.start([1]), first);
+    const first = inbox.start([]);
+    assert.equal(inbox.start([]), first);
     const rejected = assert.rejects(first, /old failure/);
     assert.ok(disconnectOld);
     disconnectOld(new Error("old failure"));

@@ -28,6 +28,7 @@ import { MessagingMetadata } from "../src/messaging-metadata.js";
 import { KeySync } from "../src/key-sync.js";
 import { Store } from "../src/store.js";
 import { mockBunker } from "./bunker.js";
+import { testRelay } from "./relay.js";
 async function until(check: () => boolean) {
   for (let i = 0; i < 400; i++) {
     if (check()) return;
@@ -36,6 +37,206 @@ async function until(check: () => boolean) {
   assert.fail("condition timeout");
 }
 const url = "ws://memory.invalid";
+test("peer refresh limits the latest signed write relays and sends to the separate DM inbox", async () => {
+  const discovery = "ws://discovery.invalid",
+    ownRead = "ws://own-read.invalid",
+    peerRead = "ws://peer-read.invalid",
+    peerWrite = "ws://peer-write.invalid",
+    peerBoth = "ws://peer-both.invalid",
+    firstWrites = [
+      peerWrite,
+      "ws://other-1.invalid",
+      "ws://other-2.invalid",
+      "ws://other-3.invalid",
+    ],
+    sixthWrite = "ws://sixth.invalid",
+    peerDm = "ws://peer-dm.invalid",
+    peer = localIdentity();
+  const at = new Map<string, Event[]>();
+  const queries: { relays: string[]; kinds?: number[] }[] = [];
+  const published: { relays: string[]; event: Event }[] = [];
+  const client = new Client({
+    identity: localNip17Identity(),
+    database: ":memory:",
+    relays: [url],
+    readRelays: [ownRead],
+    discoveryRelays: [discovery],
+    transport: {
+      async query(relays, filter) {
+        queries.push({ relays, kinds: filter.kinds });
+        return relays.flatMap((relay) =>
+          (at.get(relay) ?? []).filter((event) => matchFilter(filter, event)),
+        );
+      },
+      subscribe: () => ({ ready: Promise.resolve(), close() {} }),
+      async publish(relays, event) {
+        published.push({ relays, event });
+      },
+      close() {},
+    },
+  });
+  const announce = (created_at: number, tags: string[][]) =>
+    peer.sign({ kind: 10002, created_at, tags, content: "" });
+  try {
+    const old = await announce(1, [["r", "ws://old.invalid", "write"]]);
+    const latest = await announce(2, [
+      ["r", peerRead, "read"],
+      ["r", "https://not-websocket.invalid", "write"],
+      ["r", peerWrite, "write"],
+      ["r", peerWrite + "/"],
+      ["r", "ws://unknown-marker.invalid", "other"],
+      ...firstWrites.slice(1).map((relay) => ["r", relay, "write"]),
+      ["r", peerBoth],
+      ["r", sixthWrite, "write"],
+    ]);
+    const forged = await announce(3, [["r", "ws://forged.invalid"]]);
+    at.set(discovery, [old, latest, { ...forged, sig: "0".repeat(128) }]);
+    at.set(peerWrite, [
+      await peer.sign({
+        kind: 10044,
+        created_at: 10,
+        tags: [["n", getPublicKey(peer.encryptionKey)]],
+        content: "",
+      }),
+    ]);
+    const dmList = await peer.sign({
+      kind: 10050,
+      created_at: 10,
+      tags: [["relay", peerDm]],
+      content: "",
+    });
+    at.set(peerBoth, [dmList]);
+    at.set(sixthWrite, [
+      await peer.sign({
+        kind: 10050,
+        created_at: 12,
+        tags: [["relay", sixthWrite]],
+        content: "",
+      }),
+    ]);
+    assert.deepEqual(await client.refreshPeer(peer.pubkey), {
+      encryptionPubkey: getPublicKey(peer.encryptionKey),
+      relays: [peerDm],
+    });
+    assert.deepEqual(queries, [
+      { relays: [discovery], kinds: [10002] },
+      { relays: [...firstWrites, peerBoth], kinds: [10044, 10050] },
+    ]);
+    await client.send(peer.pubkey, "routed to peer inbox");
+    assert.equal(
+      queries.filter(({ kinds }) => kinds?.includes(10002)).length,
+      1,
+    );
+    const copy = published.find(
+      ({ event }) => event.kind === 1059 && event.tags[0][1] === peer.pubkey,
+    );
+    assert.ok(copy);
+    assert.deepEqual(copy.relays, [peerDm]);
+    assert.equal(
+      unwrap(copy.event, peer)?.rumor.content,
+      "routed to peer inbox",
+    );
+
+    const fallbackDm = "ws://fallback-dm.invalid";
+    at.set(url, [
+      await peer.sign({
+        kind: 10050,
+        created_at: 11,
+        tags: [["relay", fallbackDm]],
+        content: "",
+      }),
+    ]);
+    for (const [index, tags] of [
+      [
+        ...Array.from({ length: 8 }, (_, i) => [
+          "r",
+          `ws://extra-${i}.invalid`,
+        ]),
+        ["r", sixthWrite],
+      ],
+      [["r", peerRead, "read"]],
+    ].entries()) {
+      at.set(discovery, [await announce(4 + index, tags)]);
+      assert.deepEqual((await client.refreshPeer(peer.pubkey)).relays, [
+        fallbackDm,
+      ]);
+      assert.deepEqual(queries.slice(-2), [
+        { relays: [discovery], kinds: [10002] },
+        { relays: [discovery, url], kinds: [10044, 10050] },
+      ]);
+    }
+
+    at.set(discovery, [await announce(6, [["r", peerBoth]])]);
+    await client.refreshPeer(peer.pubkey);
+    assert.deepEqual(queries.slice(-2), [
+      { relays: [discovery], kinds: [10002] },
+      { relays: [peerBoth, discovery, url], kinds: [10044, 10050] },
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("default transport rejects unconfigured loopback write relays by literal or DNS name", async () => {
+  const discovery = await testRelay();
+  const privateRelay = await testRelay();
+  const peer = localNip17Identity();
+  const client = new Client({
+    identity: localNip17Identity(),
+    database: ":memory:",
+    relays: [discovery.url],
+  });
+  const configured = new Client({
+    identity: localNip17Identity(),
+    database: ":memory:",
+    relays: [discovery.url],
+    writeRelays: [privateRelay.url],
+  });
+  try {
+    for (const [index, relay] of [
+      privateRelay.url,
+      privateRelay.url.replace("127.0.0.1", "localhost"),
+      privateRelay.url.replace("127.0.0.1", "[::ffff:7f00:1]"),
+    ].entries()) {
+      const announcement = await peer.sign({
+        kind: 10002,
+        created_at: index + 1,
+        tags: [["r", relay, "write"]],
+        content: "",
+      });
+      discovery.events.clear();
+      discovery.events.set(announcement.id, announcement);
+      assert.deepEqual((await client.refreshPeer(peer.pubkey)).relays, [
+        discovery.url,
+      ]);
+      assert.equal(privateRelay.connections, 0);
+    }
+    const announcement = await peer.sign({
+      kind: 10002,
+      created_at: 4,
+      tags: [["r", privateRelay.url, "write"]],
+      content: "",
+    });
+    const dmList = await peer.sign({
+      kind: 10050,
+      created_at: 4,
+      tags: [["relay", privateRelay.url]],
+      content: "",
+    });
+    discovery.events.set(announcement.id, announcement);
+    privateRelay.events.set(dmList.id, dmList);
+    assert.deepEqual((await configured.refreshPeer(peer.pubkey)).relays, [
+      privateRelay.url,
+    ]);
+    assert.equal(privateRelay.connections, 1);
+  } finally {
+    await configured.close();
+    await client.close();
+    await privateRelay.close();
+    await discovery.close();
+  }
+});
+
 for (const mode of ["nip17", "nip4e"] as const)
   test(`${mode}: own subscribed state and peer cache remove repeated queries; seal key and own DM fallback deliver`, async () => {
     const network = new MemoryRelay(),
@@ -81,7 +282,10 @@ for (const mode of ["nip17", "nip4e"] as const)
         getPublicKey(peer.encryptionKey),
       );
       await client.send(peer.pubkey, "first");
-      assert.equal(queries.length, before + 1);
+      assert.deepEqual(
+        queries.slice(before).map((query) => query.kinds),
+        [[10002], [10044, 10050]],
+      );
       assert.deepEqual(queries.at(-1)?.authors, [peer.pubkey]);
       const reply = published.find(
         (item) =>
@@ -94,7 +298,7 @@ for (const mode of ["nip17", "nip4e"] as const)
       await client.send(peer.pubkey, "second");
       assert.equal(
         queries.length,
-        before + 1,
+        before + 2,
         "warm reply has no own or peer network query",
       );
       const nextRelay = "ws://new-inbox.invalid";
@@ -140,7 +344,7 @@ for (const mode of ["nip17", "nip4e"] as const)
         client.send(peer.pubkey, "conflict"),
         Nip4eCompatibilityError,
       );
-      assert.equal(queries.length, before + 1);
+      assert.equal(queries.length, before + 2);
     } finally {
       await client.close();
     }
@@ -167,6 +371,7 @@ test("confirmed absence is cached, concurrent cold requests coalesce, explicit r
     store,
     transport,
     [url],
+    [url],
     () => {},
     false,
     { ttlMs: 1000, negativeTtlMs: 100, maxStaleMs: 10000, maxEntries: 2 },
@@ -176,9 +381,9 @@ test("confirmed absence is cached, concurrent cold requests coalesce, explicit r
       cache.read(peer.pubkey, [10044, 10050]),
       cache.read(peer.pubkey, [10050]),
     ]);
-    assert.equal(queries, 1);
+    assert.equal(queries, 2);
     await cache.read(peer.pubkey, [10050]);
-    assert.equal(queries, 1);
+    assert.equal(queries, 2);
     events = [
       await peer.sign({
         kind: 10050,
@@ -188,7 +393,7 @@ test("confirmed absence is cached, concurrent cold requests coalesce, explicit r
       }),
     ];
     await cache.read(peer.pubkey, [10050], true);
-    assert.equal(queries, 2);
+    assert.equal(queries, 4);
     now += 1001;
     events = [
       await peer.sign({
@@ -202,7 +407,7 @@ test("confirmed absence is cached, concurrent cold requests coalesce, explicit r
     assert.equal(stale[0].created_at, 10);
     await cache.idle();
     assert.equal((await cache.read(peer.pubkey, [10050]))[0].created_at, 20);
-    assert.equal(queries, 3);
+    assert.equal(queries, 6);
     transport.query = async () => {
       throw new Error("offline");
     };
@@ -648,6 +853,7 @@ test("stale peer refresh uses at most four background workers and drains on idle
     own.pubkey,
     store,
     transport,
+    [url],
     [url],
     () => {},
     false,
