@@ -27,7 +27,7 @@ Command execution, publication and discovery are independent: discovery never in
 ## Startup and shutdown
 
 1. Construct the Bot and register handlers and the full command set.
-2. `start()` publishes key/relay metadata and reconciles the public command catalog, including an empty set.
+2. `start()` first reads the account’s verified relay and Blossom announcements. Omitted settings inherit them. It publishes changed lists and key metadata and reconciles the public command catalog, including an empty set.
 3. Startup opens inbox subscriptions and retries outgoing publications. It never replays claimed business inputs. Every write relay must accept command reconciliation. One ready DM replica can serve the Bot while other DM replicas reconnect.
 4. The live runner prints the identity and QR after startup succeeds.
 

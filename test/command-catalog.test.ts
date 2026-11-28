@@ -127,6 +127,7 @@ function fixture(
     dmRelays: [dm],
     readRelays: [read],
     writeRelays: writes,
+    blossomServers: [],
     keySync: false as const,
     recovery: false as const,
   };

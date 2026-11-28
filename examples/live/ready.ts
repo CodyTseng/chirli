@@ -6,7 +6,7 @@ export function readyBanner(options: {
   hint: string;
   pubkey: string;
   mode: string;
-  relays: number;
+  relays?: number;
   allowlist?: readonly string[];
   storageEncrypted: boolean;
   savedIdentity?: string;
@@ -14,9 +14,13 @@ export function readyBanner(options: {
   const { pubkey, mode } = options;
   const npub = npubEncode(pubkey);
   const uri = `nostr:${npub}`;
+  const relayCount =
+    options.relays === undefined
+      ? ""
+      : `; ${options.relays} configured relay(s)`;
   const lines = [
     "",
-    `Chirli ${options.name} ready (${mode}; ${options.relays} configured relay(s)).`,
+    `Chirli ${options.name} ready (${mode}${relayCount}).`,
     "",
     `Bot npub: ${npub}`,
     `Bot identity: ${pubkey}`,

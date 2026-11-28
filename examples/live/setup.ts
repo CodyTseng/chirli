@@ -89,12 +89,8 @@ try {
       const value = flags.get(flag);
       if (value !== undefined) fields[key] = value;
     }
-    const config = configuration(fields);
-    delete fields.CHIRLI_RELAYS;
-    fields.CHIRLI_DM_RELAYS = config.relays.join(",");
-    fields.CHIRLI_READ_RELAYS = config.readRelays.join(",");
-    fields.CHIRLI_WRITE_RELAYS = config.writeRelays.join(","); // Keep setup and runtime validation consistent before writing credentials.
-    fields.CHIRLI_DISCOVERY_RELAYS = config.discoveryRelays.join(",");
+    // Validate overrides without writing defaults that would override the account's remote lists.
+    configuration(fields);
     writeFileSync(
       file,
       "# Private bot credentials. Keep this file and the database across restarts.\n" +

@@ -122,8 +122,10 @@ test("stop cancels pending initialization before a serialized restart", {
   });
   const client = new Client(options(wire));
   try {
-    const initial = client.start(),
-      stopped = client.stop(),
+    const initial = client.start();
+    await settle();
+    assert.equal(metadata, 1);
+    const stopped = client.stop(),
       restarted = client.start();
     await Promise.all([initial, stopped, restarted]);
     assert.equal(metadata, 2);

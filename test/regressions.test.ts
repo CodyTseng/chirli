@@ -164,6 +164,10 @@ test("authenticated resubscription ignores pre-activation DMs but admits an elig
       if (frame[0] === "AUTH")
         ws.send(JSON.stringify(["OK", frame[1].id, true, "authenticated"]));
       if (frame[0] !== "REQ") return;
+      if (frame[2].kinds?.includes(10002)) {
+        ws.send(JSON.stringify(["EOSE", frame[1]]));
+        return;
+      }
       if (++requests === 1) {
         ws.send(JSON.stringify(["EOSE", frame[1]]));
         ws.send(JSON.stringify(["AUTH", "later-authentication"]));

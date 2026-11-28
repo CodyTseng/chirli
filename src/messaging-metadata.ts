@@ -40,7 +40,18 @@ export class MessagingMetadata {
   private negative: number;
   private stale: number;
   private capacity: number;
-  readonly configuredRelays: ReadonlySet<string>;
+  private relayPolicy = new Set<string>();
+  get configuredRelays(): ReadonlySet<string> {
+    return this.relayPolicy;
+  }
+
+  setReadRelays(readRelays: string[]) {
+    this.relayPolicy = new Set(
+      [...this.ownMetadataRelays, ...this.discoveryRelays, ...readRelays].map(
+        (url) => new URL(url).href,
+      ),
+    );
+  }
   onOwnEvent?: (event: Event) => Promise<void>;
 
   constructor(
@@ -54,11 +65,7 @@ export class MessagingMetadata {
     private options: false | MetadataCacheOptions = {},
     otherConfiguredRelays: string[] = [],
   ) {
-    this.configuredRelays = new Set(
-      [...ownMetadataRelays, ...discoveryRelays, ...otherConfiguredRelays].map(
-        (url) => new URL(url).href,
-      ),
-    );
+    this.setReadRelays(otherConfiguredRelays);
     this.ttl = options === false ? 0 : (options.ttlMs ?? 600000);
     this.negative = options === false ? 0 : (options.negativeTtlMs ?? 30000);
     this.stale = options === false ? 0 : (options.maxStaleMs ?? 86400000);

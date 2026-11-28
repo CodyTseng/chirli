@@ -188,6 +188,7 @@ test("public replies merge p/P recipients' read relays with write and source rel
   });
   try {
     await bot.start();
+    queries.length = 0;
     const root = await note("root");
     const childTemplate = commentReply(
       root,

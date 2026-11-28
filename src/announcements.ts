@@ -3,6 +3,7 @@ import { signChecked, type Identity } from "./protocol.js";
 import { publicationGroups, relayUnion } from "./relay-roles.js";
 import type { Store } from "./store.js";
 import type { Transport } from "./relay.js";
+import { sameAccountList } from "./account-lists.js";
 
 interface Pending {
   event: Event;
@@ -30,11 +31,6 @@ const slot = (event: EventTemplate) =>
       ? (event.tags.find((tag) => tag[0] === "d")?.[1] ?? "")
       : "",
   ]);
-
-const same = (event: Event, template: EventTemplate) =>
-  event.kind === template.kind &&
-  event.content === template.content &&
-  JSON.stringify(event.tags) === JSON.stringify(template.tags);
 
 /** Durable public metadata retry. No command handlers, registry privacy inference or installation lists. */
 export class Announcements {
@@ -95,25 +91,50 @@ export class Announcements {
     return task;
   }
 
-  publish(announcements: Announcement[]) {
+  publish(
+    announcements: Announcement[],
+    remote: Event[],
+    deferred: ReadonlySet<number>,
+  ) {
     return this.serialize(async () => {
       const cache = {
         ...this.state.cache,
       };
-      const planned: (Pending & { optionalRelays: string[] })[] = [];
+      const planned: (Pending & {
+        optionalRelays: string[];
+        confirmed: boolean;
+      })[] = [];
       for (const { template, groups, optionalRelays = [] } of announcements) {
         const coordinate = slot(template),
-          old = cache[coordinate];
-        const event =
-          old && same(old, template)
-            ? old
-            : await signChecked(this.identity, {
-                ...template,
-                created_at: Math.max(
-                  template.created_at,
-                  (old?.created_at ?? -1) + 1,
-                ),
-              });
+          old = cache[coordinate],
+          found = remote.find((event) => event.kind === template.kind);
+        const reusable = old && sameAccountList(old, template);
+        const confirmed = !!found && sameAccountList(found, template);
+        const pending = this.state.pending.find(
+          (item) => slot(item.event) === coordinate,
+        );
+        const keepPending =
+          reusable &&
+          pending?.event.id === old.id &&
+          old.created_at >= (found?.created_at ?? -1);
+        let event: Event;
+        if (found && confirmed && !keepPending) {
+          event = found;
+        } else if (
+          reusable &&
+          (keepPending || !found || old.created_at > found.created_at)
+        ) {
+          event = old;
+        } else {
+          event = await signChecked(this.identity, {
+            ...template,
+            created_at: Math.max(
+              template.created_at,
+              (old?.created_at ?? -1) + 1,
+              (found?.created_at ?? -1) + 1,
+            ),
+          });
+        }
         cache[coordinate] = event;
         const required = publicationGroups(groups);
         const requiredUrls = new Set(
@@ -122,6 +143,7 @@ export class Announcements {
         planned.push({
           event,
           groups: required,
+          confirmed,
           optionalRelays: relayUnion(optionalRelays).filter(
             (url) => !requiredUrls.has(new URL(url).href),
           ),
@@ -142,10 +164,30 @@ export class Announcements {
           version: 1,
           cache,
           plan,
-          pending: planned.map(({ event, groups }) => ({ event, groups })),
+          pending: [
+            ...this.state.pending.filter(({ event }) =>
+              deferred.has(event.kind),
+            ),
+            ...planned.flatMap(({ event, groups, confirmed }) => {
+              const existing = this.state.pending.find(
+                (item) => item.event.id === event.id,
+              );
+              if (existing) {
+                const remaining = groups.filter((group) =>
+                  existing.groups.some(
+                    (other) =>
+                      JSON.stringify(canonicalSet(group)) ===
+                      JSON.stringify(canonicalSet(other)),
+                  ),
+                );
+                if (remaining.length) return [{ event, groups: remaining }];
+              }
+              return confirmed ? [] : [{ event, groups }];
+            }),
+          ],
         });
-        for (const { event, optionalRelays } of planned) {
-          if (optionalRelays.length) {
+        for (const { event, optionalRelays, confirmed } of planned) {
+          if (!confirmed && optionalRelays.length) {
             // Extra discovery relays are not required acknowledgers and never enter the retry journal.
             void Promise.resolve()
               .then(() => this.transport.publish(optionalRelays, event))
@@ -153,33 +195,39 @@ export class Announcements {
           }
         }
       }
-      await this.drain();
+      await this.drain(deferred);
     });
   }
 
-  private async drain() {
+  retry(deferred: ReadonlySet<number>) {
+    return this.serialize(() => this.drain(deferred));
+  }
+
+  private async drain(deferred: ReadonlySet<number>) {
     const results = await Promise.allSettled(
-      this.state.pending.flatMap(({ event, groups }) =>
-        groups.map(async (group) => {
-          await this.transport.publish(group, event);
-          const pending = this.state.pending.find(
-            (item) => item.event.id === event.id,
-          );
-          if (!pending) return; // Another completion has already removed this event.
-          const remaining = pending.groups.filter((other) => other !== group);
-          this.save({
-            ...this.state,
-            pending: this.state.pending.flatMap((item) =>
-              item.event.id !== event.id
-                ? [item]
-                : remaining.length
-                  ? [{ event, groups: remaining }]
-                  : [],
-            ),
-          });
-          if (!remaining.length) this.published?.(event);
-        }),
-      ),
+      this.state.pending
+        .filter(({ event }) => !deferred.has(event.kind))
+        .flatMap(({ event, groups }) =>
+          groups.map(async (group) => {
+            await this.transport.publish(group, event);
+            const pending = this.state.pending.find(
+              (item) => item.event.id === event.id,
+            );
+            if (!pending) return; // Another completion has already removed this event.
+            const remaining = pending.groups.filter((other) => other !== group);
+            this.save({
+              ...this.state,
+              pending: this.state.pending.flatMap((item) =>
+                item.event.id !== event.id
+                  ? [item]
+                  : remaining.length
+                    ? [{ event, groups: remaining }]
+                    : [],
+              ),
+            });
+            if (!remaining.length) this.published?.(event);
+          }),
+        ),
     );
     const failures = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],

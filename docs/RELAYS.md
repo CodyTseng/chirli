@@ -23,7 +23,7 @@ Defaults are exported as `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WR
 
 ## Account announcements
 
-Startup signs and publishes account metadata before opening the inbox.
+Before opening its inboxes, Chirli reads the account’s newest verified `10002`, `10050`, and `10063` from discovery and explicitly configured write/DM relays. It also checks the account’s advertised write relays for its DM and Blossom lists. An explicitly configured role (including the common `relays` shorthand) takes precedence. Omitted roles and Blossom servers inherit usable values from the account announcements. Built-in defaults fill settings that have no usable remote value. An empty remote DM list is preserved while the runtime falls back to a usable DM inbox. Chirli keeps the newest verified version of each list in the local database. Older replicas cannot roll back those settings. If every bootstrap query fails, Chirli reports the failure and skips list publication for that attempt. If an advertised write relay cannot be checked and an inherited DM or Blossom list is still unknown, Chirli uses its runtime fallback and defers publishing that list.
 
 | Kind | Published data | Targets |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Startup signs and publishes account metadata before opening the inbox.
 | `10063` | Ordered Blossom server list | Write + discovery relays |
 | `31992`, `5` | Command definitions and withdrawals | Write relays |
 
-Each public list requires one positive ACK from the configured write relays. The inbox list also requires a DM ACK unless the two groups are identical. Discovery-only destinations are tried best-effort: they cannot satisfy a required ACK, do not block readiness, and are not queued for retry. URLs already covered by a required group are not tried again for discovery; discovery-only URLs are not advertised as read/write or inbox role tags. A failed required group does not stop other lists from being attempted. An unchanged configuration retries only unacknowledged groups with the original signed events. Key metadata keeps its existing separate write/DM ACK rules. Command synchronization requires successful queries and publication on every configured write relay. See [command synchronization](NIP-CD.md) and [messaging key configuration](KEYS.md).
+Each public list requires one positive ACK from the configured write relays. The inbox list also requires a DM ACK unless the two groups are identical. Discovery-only destinations are tried best-effort: they cannot satisfy a required ACK, do not block readiness, and are not queued for retry. URLs already covered by a required group are not tried again for discovery; discovery-only URLs are not advertised as read/write or inbox role tags. A failed required group does not stop other lists from being attempted. An unchanged remote list is reused without publication. Already pending required groups retry the original signed event. Relay aliases and order changes alone do not change the Nostr relay lists. The order of Blossom servers is significant. Key metadata keeps its existing separate write/DM ACK rules. Command synchronization requires successful queries and publication on every configured write relay. See [command synchronization](NIP-CD.md) and [messaging key configuration](KEYS.md).
 
 ## Readiness and delivery
 

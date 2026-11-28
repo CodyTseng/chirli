@@ -64,6 +64,7 @@ import {
   type DiscoverCommandsOptions,
 } from "./nipcd.js";
 import {
+  advertisedRelays,
   relayRoles,
   relayUnion,
   readWriteTags,
@@ -74,7 +75,14 @@ import {
   MessagingMetadata,
   type MetadataCacheOptions,
 } from "./messaging-metadata.js";
-import { Announcements } from "./announcements.js";
+import { Announcements, type Announcement } from "./announcements.js";
+import {
+  blossomList,
+  dmList,
+  latestAccountLists,
+  readAccountLists,
+  savedAccountLists,
+} from "./account-lists.js";
 import { discoverCommandCatalog } from "./command-discovery.js";
 import { CommandCatalog, type CommandSyncResult } from "./commands.js";
 import type { MessageState } from "./storage.js";
@@ -193,8 +201,18 @@ export class Client {
       relays: string[];
     };
   private metadataLookupRelays: string[];
+  private readonly inheritedLists: {
+    dm: boolean;
+    read: boolean;
+    write: boolean;
+    blossom: boolean;
+  };
+  private knownAccountLists: Event[] = [];
+  private accountListsReady = false;
+  private deferredAccountKinds = new Set<number>();
+  private readonly attachmentOrigins = new Set<string>();
   private readonly attachments: AttachmentCache;
-  private readonly blossomServers: readonly string[];
+  private blossomServers: readonly string[];
   private readonly blossomDownloadOrigins: ReadonlySet<string>;
   private announcements: Announcements;
   private metadata: MessagingMetadata;
@@ -269,6 +287,18 @@ export class Client {
     rejectRemovedIntakeOptions(input);
     const { identity, ...configuration } = input;
     const roles = relayRoles(configuration);
+    this.inheritedLists = {
+      dm:
+        configuration.dmRelays === undefined &&
+        configuration.relays === undefined,
+      read:
+        configuration.readRelays === undefined &&
+        configuration.relays === undefined,
+      write:
+        configuration.writeRelays === undefined &&
+        configuration.relays === undefined,
+      blossom: configuration.blossomServers === undefined,
+    };
     this.blossomServers = normalizeBlossomServers(configuration.blossomServers);
     this.blossomDownloadOrigins = normalizeBlossomDownloadOrigins(
       configuration.blossomDownloadOrigins,
@@ -277,6 +307,7 @@ export class Client {
       ...configuration,
       ...roles,
       relays: roles.dmRelays,
+      blossomServers: this.blossomServers,
     };
     this.options = options;
     this.metadataLookupRelays = relayUnion(roles.writeRelays, roles.dmRelays);
@@ -320,16 +351,14 @@ export class Client {
     ) {
       throw new TypeError("attachmentDirectory must be a nonempty path");
     }
+    this.refreshAttachmentOrigins();
     this.attachments = new AttachmentCache(
       resolve(
         options.attachmentDirectory ??
           `${database === ":memory:" ? "psstpsst.sqlite" : database}.attachments`,
         this.account.pubkey,
       ),
-      new Set([
-        ...this.blossomServers.map((server) => new URL(server).origin),
-        ...this.blossomDownloadOrigins,
-      ]),
+      this.attachmentOrigins,
     );
     this.coreStore = new Store(
       database,
@@ -338,6 +367,10 @@ export class Client {
       options.messageStorage,
     );
     try {
+      this.knownAccountLists = savedAccountLists(
+        this.pubkey,
+        this.coreStore.metadata<Event[]>("account-lists") ?? [],
+      );
       this.metadata = new MessagingMetadata(
         this.account.pubkey,
         this.coreStore,
@@ -364,7 +397,7 @@ export class Client {
           this.account,
           this.coreStore,
           this.transport,
-          relayUnion(options.writeRelays, options.dmRelays),
+          this.metadataLookupRelays,
           (key) => this.keys.exportEncryptionKey(key),
           () =>
             this.coreStore
@@ -402,12 +435,35 @@ export class Client {
         this.transport,
         this.options.writeRelays,
       );
-      if (roles.readRelays.length)
-        this.publicInbox = new PublicInbox(
+      this.configurePublicInbox();
+
+      this.coreStore.recoverMessages();
+      this.announcements = new Announcements(
+        this.account,
+        this.coreStore,
+        this.transport,
+        (event) => {
+          this.rememberAccountLists([event]);
+          this.metadata.rememberOwn(event);
+        },
+      );
+    } catch (error) {
+      this.coreStore.close();
+      if (this.ownsTransport) {
+        this.transport.close();
+      }
+      throw error;
+    }
+  }
+
+  private configurePublicInbox() {
+    const options = this.options;
+    this.publicInbox = options.readRelays.length
+      ? new PublicInbox(
           this.account,
           this.coreStore,
           this.transport,
-          { relays: roles.readRelays, thread: options.publicInbox?.thread },
+          { relays: options.readRelays, thread: options.publicInbox?.thread },
           options.writeRelays,
           options.reconnect,
           () => this.publicCommandDefinitions(),
@@ -423,22 +479,123 @@ export class Client {
           },
           (error) => this.report(error),
           this.metadata,
-        );
+        )
+      : undefined;
+  }
 
-      this.coreStore.recoverMessages();
-      this.announcements = new Announcements(
-        this.account,
-        this.coreStore,
-        this.transport,
-        (event) => this.metadata.rememberOwn(event),
-      );
-    } catch (error) {
-      this.coreStore.close();
-      if (this.ownsTransport) {
-        this.transport.close();
-      }
-      throw error;
+  private refreshAttachmentOrigins() {
+    this.attachmentOrigins.clear();
+    for (const server of this.blossomServers)
+      this.attachmentOrigins.add(new URL(server).origin);
+    for (const origin of this.blossomDownloadOrigins)
+      this.attachmentOrigins.add(origin);
+  }
+
+  private rememberAccountLists(events: Event[]) {
+    const latest = latestAccountLists(this.knownAccountLists, events);
+    if (
+      latest.length !== this.knownAccountLists.length ||
+      latest.some((event, i) => event.id !== this.knownAccountLists[i]?.id)
+    ) {
+      this.coreStore.saveMetadata("account-lists", latest);
+      this.knownAccountLists = latest;
     }
+  }
+
+  private async refreshAccountLists(adopt: boolean, active = () => true) {
+    const { discoveryRelays, dmRelays, readRelays, writeRelays } = this.options;
+    const inherit = this.inheritedLists;
+    const relays = relayUnion(
+      discoveryRelays,
+      inherit.write ? [] : writeRelays,
+      inherit.dm ? [] : dmRelays,
+    );
+    const result = await readAccountLists(
+      this.pubkey,
+      this.transport,
+      relays.length ? relays : this.metadataLookupRelays,
+      this.knownAccountLists,
+    ).catch((error) => {
+      if (active()) this.report(error);
+      return undefined;
+    });
+    if (!active()) return;
+    this.accountListsReady = !!result;
+    if (result) this.rememberAccountLists(result.events);
+    if (result?.followupError) this.report(result.followupError);
+    const events = this.knownAccountLists;
+    const missing = (kind: number) =>
+      !events.some((event) => event.kind === kind);
+    this.deferredAccountKinds = new Set();
+    if (!result && (inherit.read || inherit.write) && missing(10002))
+      this.deferredAccountKinds.add(10002);
+    if (!result || result.followupError) {
+      if (inherit.dm && missing(10050)) this.deferredAccountKinds.add(10050);
+      if (inherit.blossom && missing(10063))
+        this.deferredAccountKinds.add(10063);
+    }
+    if (!adopt) return;
+
+    const {
+      dm: nextDm,
+      write: nextWrite,
+      read: nextRead,
+      blossom,
+      inbox,
+    } = this.resolveAccountLists(events);
+    const same = (a: string[], b: string[]) =>
+      a.length === b.length && a.every((url, i) => url === b[i]);
+    if (
+      !same(dmRelays, nextDm) ||
+      !same(writeRelays, nextWrite) ||
+      !same(readRelays, nextRead)
+    ) {
+      await this.metadata.stop();
+      if (!active()) return;
+      if (dmRelays !== nextDm) dmRelays.splice(0, dmRelays.length, ...nextDm);
+      if (writeRelays !== nextWrite)
+        writeRelays.splice(0, writeRelays.length, ...nextWrite);
+      if (readRelays !== nextRead)
+        readRelays.splice(0, readRelays.length, ...nextRead);
+      const ownMetadata = relayUnion(writeRelays, dmRelays);
+      this.metadataLookupRelays.splice(
+        0,
+        this.metadataLookupRelays.length,
+        ...ownMetadata,
+      );
+      this.metadata.setReadRelays(readRelays);
+      this.configurePublicInbox();
+    }
+    if (blossom !== this.blossomServers) {
+      this.blossomServers = blossom;
+      this.options.blossomServers = blossom;
+      this.refreshAttachmentOrigins();
+    }
+    if (inbox && inherit.dm && dmList(inbox.tags).length)
+      this.metadata.rememberOwn(inbox);
+  }
+
+  private resolveAccountLists(events: Event[]) {
+    const decisions = this.inheritedLists;
+    const roles = events.find((event) => event.kind === 10002);
+    const inbox = events.find((event) => event.kind === 10050);
+    const media = events.find((event) => event.kind === 10063);
+    const dm = inbox ? dmList(inbox.tags) : [];
+    const read = roles ? advertisedRelays(roles.tags, "read") : [];
+    const write = roles ? advertisedRelays(roles.tags, "write") : [];
+    return {
+      inbox,
+      dm: decisions.dm && dm.length ? dm : this.options.dmRelays,
+      read:
+        decisions.read && roles && (read.length || write.length)
+          ? read
+          : this.options.readRelays,
+      write: decisions.write && write.length ? write : this.options.writeRelays,
+      blossom:
+        decisions.blossom && media
+          ? blossomList(media.tags)
+          : this.blossomServers,
+    };
   }
 
   /** Internal Bot handlers manage history admission through the middleware chain. */
@@ -505,6 +662,13 @@ export class Client {
       this.running && this.generation === generation && !this.closing;
     try {
       this.coreStore.recoverMessages();
+      await this.announcing?.catch(() => {});
+      if (!current()) return;
+      if (publishMetadata || Object.values(this.inheritedLists).some(Boolean))
+        await this.refreshAccountLists(true, current);
+      if (!current()) return;
+      if (!this.publicInbox && this.publicKinds().length)
+        throw new TypeError("Public commands require nonempty readRelays");
       this.keySync?.start();
       await this.metadata.start();
       if (!current()) {
@@ -1248,11 +1412,16 @@ export class Client {
 
   announce(options: AnnounceOptions = {}): Promise<void> {
     this.assertOpen();
+    if (this.starting) return this.starting.then(() => this.announce(options));
     if (this.announcing) {
       return this.announcing.then(() => this.announce(options));
     }
     const task = (async () => {
       this.coreStore.recoverMessages();
+      const generation = this.generation;
+      const active = () => this.generation === generation && !this.closing;
+      await this.refreshAccountLists(!this.running, active);
+      if (!active()) return;
       this.keySync?.start();
       await this.metadata.start();
       await this.publishKeyMetadata(options);
@@ -1274,47 +1443,56 @@ export class Client {
 
   // Discovery metadata can fail independently of inbox availability and key custody.
   private async publishMetadata() {
+    if (!this.accountListsReady) return;
     const created_at = Math.floor(Date.now() / 1000);
-    const { writeRelays, dmRelays, discoveryRelays } = this.options;
-    await this.announcements.publish([
+    const { discoveryRelays } = this.options;
+    const { dm, read, write, inbox, blossom } = this.resolveAccountLists(
+      this.knownAccountLists,
+    );
+    const announcements: Announcement[] = [
       {
         template: {
           kind: 10002,
           created_at,
-          tags: readWriteTags(
-            this.options.readRelays,
-            this.options.writeRelays,
-          ),
+          tags: readWriteTags(read, write),
           content: "",
         },
-        groups: [writeRelays],
+        groups: [write],
         optionalRelays: discoveryRelays,
       },
-      {
+    ];
+    // An empty remote inbox is a deliberate announcement. Preserve it when inheriting.
+    if (!inbox || !this.inheritedLists.dm || dmList(inbox.tags).length) {
+      announcements.push({
         template: {
           kind: 10050,
           created_at,
-          tags: this.options.dmRelays.map((url) => ["relay", url]),
+          tags: dm.map((url) => ["relay", url]),
           content: "",
         },
-        groups: [writeRelays, dmRelays],
+        groups: [write, dm],
         optionalRelays: discoveryRelays,
-      },
-      ...(this.blossomServers.length
-        ? [
-            {
-              template: {
-                kind: 10063,
-                created_at,
-                tags: this.blossomServers.map((url) => ["server", url]),
-                content: "",
-              },
-              groups: [writeRelays],
-              optionalRelays: discoveryRelays,
-            },
-          ]
-        : []),
-    ]);
+      });
+    }
+    if (blossom.length) {
+      announcements.push({
+        template: {
+          kind: 10063,
+          created_at,
+          tags: blossom.map((url) => ["server", url]),
+          content: "",
+        },
+        groups: [write],
+        optionalRelays: discoveryRelays,
+      });
+    }
+    await this.announcements.publish(
+      announcements.filter(
+        ({ template }) => !this.deferredAccountKinds.has(template.kind),
+      ),
+      this.knownAccountLists,
+      this.deferredAccountKinds,
+    );
   }
 
   /** Retry exact persisted public metadata; it does not register/execute discovered commands. */
@@ -1332,9 +1510,9 @@ export class Client {
     ) {
       await this.syncCommands();
     }
-    if (pendingKey || this.announcements.hasPending()) {
-      await this.publishMetadata();
-    }
+    if (pendingKey) await this.publishMetadata();
+    else if (this.announcements.hasPending())
+      await this.announcements.retry(this.deferredAccountKinds);
   }
 
   encryptionKeys() {

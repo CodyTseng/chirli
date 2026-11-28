@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 import {
   DEFAULT_DM_RELAYS,
   generateSecretKey,
@@ -375,7 +376,7 @@ test("real session bot runs without nsec/storage key and reuses identity/state a
   }
 });
 
-test("initializer uses default relay values without contacting them", async () => {
+test("initializer leaves unspecified relay roles available for discovery at startup", async () => {
   const directory = await mkdtemp(join(tmpdir(), "chirli-init-default-")),
     file = join(directory, ".env.bot");
   try {
@@ -386,7 +387,12 @@ test("initializer uses default relay values without contacting them", async () =
     );
     assert.equal(result.status, 0, result.stderr);
     const text = await readFile(file, "utf8");
-    assert.ok(text.includes(defaults.join(",")));
+    const fields = parseEnv(text);
+    assert.equal(fields.CHIRLI_DM_RELAYS, undefined);
+    assert.equal(fields.CHIRLI_READ_RELAYS, undefined);
+    assert.equal(fields.CHIRLI_WRITE_RELAYS, undefined);
+    assert.equal(fields.CHIRLI_DISCOVERY_RELAYS, undefined);
+    assert.deepEqual(configuration(fields).relays, defaults);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

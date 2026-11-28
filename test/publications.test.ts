@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { verifyEvent, type Event } from "nostr-tools";
+import { matchFilter, verifyEvent, type Event } from "nostr-tools";
 import {
   generateSecretKey,
   nsecSigner,
@@ -362,6 +362,247 @@ test("discovery failure or a slow discovery attempt cannot block readiness or qu
     assert.deepEqual(discoveryKinds, [10002, 10050, 10063]);
   } finally {
     release();
+    await client.close();
+    await signer.close();
+  }
+});
+
+test("startup inherits verified account lists and skips unchanged announcements across restarts", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "chirli-account-lists-"));
+  const signer = nsecSigner(generateSecretKey());
+  const dm = "ws://dm.invalid/",
+    read = "ws://read.invalid/",
+    write = "ws://write.invalid/",
+    discovery = "ws://discovery.invalid/",
+    blossom = ["https://media-a.invalid/", "https://media-b.invalid/"];
+  const announce = (kind: number, created_at: number, tags: string[][]) =>
+    signer.signEvent({ kind, created_at, tags, content: "" });
+  const relayLists = await announce(10002, 10, [
+    ["r", read.slice(0, -1), "read"],
+    ["r", write.slice(0, -1), "write"],
+  ]);
+  const forged = { ...relayLists, created_at: 99 };
+  const media = await announce(
+    10063,
+    20,
+    blossom.map((url) => ["server", url]),
+  );
+  const inbox = await announce(10050, 20, [["relay", dm.slice(0, -1)]]);
+  const remote = new Map([
+    [discovery, [forged, relayLists]],
+    [write, [media, inbox]],
+  ]);
+  const publishes: Event[] = [];
+  const subscriptions: { relay: string; kinds?: number[] }[] = [];
+  const open = () =>
+    Client.create({
+      signer,
+      database: join(directory, "bot.sqlite"),
+      discoveryRelays: [discovery],
+      transport: {
+        query: async (urls, filter) =>
+          urls.flatMap((url) =>
+            (remote.get(new URL(url).href) ?? []).filter((event) =>
+              matchFilter(filter, event),
+            ),
+          ),
+        subscribe: ([relay], filter) => {
+          subscriptions.push({ relay, kinds: filter.kinds });
+          return { ready: Promise.resolve(), close() {} };
+        },
+        publish: async (_urls, event) => {
+          publishes.push(event);
+        },
+        close() {},
+      },
+    });
+  let client = await open();
+  const announces = () =>
+    publishes.filter(({ kind }) => [10002, 10050, 10063].includes(kind));
+  try {
+    await client.start(true);
+    assert.deepEqual(
+      client.options.dmRelays.map((url) => new URL(url).href),
+      [dm],
+    );
+    assert.deepEqual(
+      client.options.readRelays.map((url) => new URL(url).href),
+      [read],
+    );
+    assert.deepEqual(
+      client.options.writeRelays.map((url) => new URL(url).href),
+      [write],
+    );
+    assert.deepEqual(client.options.blossomServers, blossom);
+    assert.ok(
+      subscriptions.some(
+        ({ relay, kinds }) =>
+          new URL(relay).href === dm && kinds?.includes(1059),
+      ),
+    );
+    assert.ok(
+      subscriptions.some(
+        ({ relay, kinds }) =>
+          new URL(relay).href === read && kinds?.includes(1111),
+      ),
+    );
+    assert.deepEqual(announces(), []);
+
+    await client.stop();
+    remote.set(discovery, [await announce(10002, 30, [["r", write]])]);
+    remote.set(write, [
+      media,
+      await announce(10050, 10, [["relay", "ws://stale-dm.invalid"]]),
+    ]);
+    subscriptions.length = 0;
+    await client.start(true);
+    assert.deepEqual(client.options.readRelays, [write]);
+    assert.deepEqual(
+      client.options.dmRelays.map((url) => new URL(url).href),
+      [dm],
+    );
+    assert.ok(
+      subscriptions.some(
+        ({ relay, kinds }) =>
+          new URL(relay).href === write && kinds?.includes(1111),
+      ),
+    );
+    assert.deepEqual(announces(), []);
+    await client.close();
+    client = await open();
+    await client.start(true);
+    assert.deepEqual(
+      client.options.dmRelays.map((url) => new URL(url).href),
+      [dm],
+    );
+    assert.deepEqual(announces(), []);
+  } finally {
+    await client.close();
+    await signer.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("failed account write relay reads defer inherited DM and Blossom announcements", async () => {
+  const signer = nsecSigner(generateSecretKey());
+  const discovery = "ws://discovery.invalid",
+    write = "ws://write.invalid";
+  const tags = (kind: number, tags: string[][]) =>
+    signer.signEvent({ kind, created_at: 10, tags, content: "" });
+  const roles = await tags(10002, [["r", write]]);
+  const dm = await tags(10050, [["relay", "ws://published-dm.invalid"]]);
+  const media = await tags(10063, [
+    ["server", "https://published-media.invalid"],
+  ]);
+  const sent: Event[] = [];
+  const errors: unknown[] = [];
+  let reachable = false;
+  const client = await Client.create({
+    signer,
+    database: ":memory:",
+    discoveryRelays: [discovery],
+    transport: {
+      async query(urls, filter) {
+        if (urls.includes(write) && !reachable)
+          throw new Error("write relay offline");
+        return (urls.includes(write) ? [dm, media] : [roles]).filter((event) =>
+          matchFilter(filter, event),
+        );
+      },
+      subscribe: () => ({ ready: Promise.resolve(), close() {} }),
+      publish: async (_urls, event) => {
+        sent.push(event);
+      },
+      close() {},
+    },
+  });
+  client.onError((error) => {
+    errors.push(error);
+  });
+  const lists = () =>
+    sent.filter(({ kind }) => [10002, 10050, 10063].includes(kind));
+  try {
+    await client.start(true);
+    await client.flushAnnouncements();
+    assert.equal(errors.length, 1);
+    assert.match(
+      String(errors[0]),
+      /Account DM and Blossom relay lookup failed/,
+    );
+    assert.deepEqual(lists(), []);
+    await client.stop();
+    reachable = true;
+    await client.start(true);
+    assert.deepEqual(client.options.dmRelays, ["ws://published-dm.invalid"]);
+    assert.deepEqual(client.options.blossomServers, [
+      "https://published-media.invalid/",
+    ]);
+    assert.deepEqual(lists(), []);
+  } finally {
+    await client.close();
+    await signer.close();
+  }
+});
+
+test("explicit role overrides replace only changed announcements and outdate the remote list", async () => {
+  const signer = nsecSigner(generateSecretKey());
+  const read = "ws://read.invalid/",
+    write = "ws://write.invalid/",
+    dm = "ws://dm.invalid/";
+  const at = Math.floor(Date.now() / 1000) + 60;
+  const remote = await Promise.all([
+    signer.signEvent({
+      kind: 10002,
+      created_at: at,
+      tags: [
+        ["r", write],
+        ["r", "ws://old-read.invalid", "read"],
+      ],
+      content: "",
+    }),
+    signer.signEvent({
+      kind: 10050,
+      created_at: at,
+      tags: [["relay", dm.slice(0, -1)]],
+      content: "",
+    }),
+    signer.signEvent({
+      kind: 10063,
+      created_at: at,
+      tags: [["server", "https://media.invalid/"]],
+      content: "",
+    }),
+  ]);
+  const sent = new Map<string, Event>();
+  const client = await Client.create({
+    signer,
+    database: ":memory:",
+    readRelays: [read],
+    dmRelays: [dm],
+    discoveryRelays: [write],
+    transport: {
+      query: async (_, filter) =>
+        remote.filter((event) => matchFilter(filter, event)),
+      subscribe: () => ({ ready: Promise.resolve(), close() {} }),
+      publish: async (_, event) => {
+        sent.set(event.id, event);
+      },
+      close() {},
+    },
+  });
+  try {
+    await client.start(true);
+    const lists = [...sent.values()].filter(({ kind }) =>
+      [10002, 10050, 10063].includes(kind),
+    );
+    assert.equal(lists.length, 1);
+    assert.equal(lists[0].kind, 10002);
+    assert.equal(lists[0].created_at, at + 1);
+    assert.deepEqual(lists[0].tags, [
+      ["r", read, "read"],
+      ["r", write, "write"],
+    ]);
+  } finally {
     await client.close();
     await signer.close();
   }

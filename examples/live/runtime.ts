@@ -107,15 +107,26 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
     const keyMode = config.rotation
       ? { mode: "nip4e" as const, keyRotation: config.rotation }
       : { mode: config.mode, keyRotation: false as const };
+    const hasCommonRelays = !!process.env.CHIRLI_RELAYS?.trim();
+    const explicitDmRelays =
+      hasCommonRelays || process.env.CHIRLI_DM_RELAYS !== undefined
+        ? config.relays
+        : undefined;
     bot = new Bot<S>({
       signer,
       transport: wire,
       ...keyMode,
       storageKey: config.storageKey,
       database: config.database,
-      dmRelays: config.relays,
-      readRelays: config.readRelays,
-      writeRelays: config.writeRelays,
+      dmRelays: explicitDmRelays,
+      readRelays:
+        hasCommonRelays || process.env.CHIRLI_READ_RELAYS !== undefined
+          ? config.readRelays
+          : undefined,
+      writeRelays:
+        hasCommonRelays || process.env.CHIRLI_WRITE_RELAYS !== undefined
+          ? config.writeRelays
+          : undefined,
       discoveryRelays: config.discoveryRelays,
       keySync: config.keySync,
     });
@@ -169,7 +180,7 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
         hint,
         pubkey: bot.pubkey,
         mode: config.mode,
-        relays: config.relays.length,
+        relays: explicitDmRelays?.length,
         allowlist: config.allowlist,
         storageEncrypted: !!config.storageKey,
         savedIdentity,
