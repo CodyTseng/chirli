@@ -329,7 +329,6 @@ test("compatibility retains standard envelopes for peers without NIP-4E evidence
     }),
     strict = new Client({
       mode: "nip17",
-      nip4eCompatibility: false,
       identity: strictIdentity,
       relays: [relay.url],
       database: ":memory:",
@@ -345,7 +344,6 @@ test("compatibility retains standard envelopes for peers without NIP-4E evidence
   });
   try {
     await compatible.announce();
-    await strict.announce();
     await compatible.start();
     await strict.start();
     await wire.publish(
@@ -546,7 +544,7 @@ test("conflict evidence survives restart and incomplete later relay views; owner
     await rm(dir, { recursive: true, force: true });
   }
 });
-test("failed self lookup is not treated as permission to claim a new key, while the legacy false option suppresses publication without disabling dual intake", async () => {
+test("failed self lookup blocks a new key claim, and legacy false still announces the identity key", async () => {
   const identity = localNip17Identity(),
     fixture = simulated(() => {
       throw new Error("offline");
@@ -576,11 +574,14 @@ test("failed self lookup is not treated as permission to claim a new key, while 
       storageKey: generateSecretKey(),
     });
   try {
-    await strict.announce();
+    await strict.start(true);
     assert.deepEqual(
       strictFixture.published.map((event) => event.kind),
-      [10002, 10050, 10063],
+      [10044, 10002, 10050, 10063],
     );
+    const declaration = strictFixture.published[0];
+    assert.equal(declaration.pubkey, strict.pubkey);
+    assert.deepEqual(declaration.tags, [["n", strict.pubkey]]);
     assert.ok(
       strictFixture.filters.some((filter) => filter.kinds?.includes(10044)),
     );

@@ -43,7 +43,7 @@ Construct the Bot and register handlers before calling `start()`. `start()` reso
 | `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `psstpsst.sqlite.attachments` for an in-memory database |
 | `mode` | `nip17` default, or explicit `nip4e` split messaging keys |
 | `keyRotation` | Omitted/false, or split-mode rotation settings; see [keys](KEYS.md) |
-| `nip4eCompatibility` | False suppresses identity-key 10044 publication; dual intake stays enabled |
+| `nip4eCompatibility` | Deprecated. Both modes publish their messaging public key in `10044` |
 | `reconnect` | Retry settings or false; enabled by default |
 | `recovery` | Bounded history settings or false; enabled by default |
 | `historyLimit` | Initial per-relay giftwrap request limit; default 500 |

@@ -432,11 +432,15 @@ test("standard publication uses advertised recipient relays, never discovery fal
         (e) => e.kind === 1059 && e.tags[0][1] === a.pubkey,
       ),
     );
-    assert.ok(
-      ![...discovery.events.values(), ...inbox.events.values()].some(
-        (e) => e.kind === 10044,
-      ),
-    );
+    for (const [relay, pubkey] of [
+      [discovery, a.pubkey],
+      [inbox, b.pubkey],
+    ] as const) {
+      const declaration = [...relay.events.values()].find(
+        (e) => e.kind === 10044 && e.pubkey === pubkey,
+      );
+      assert.deepEqual(declaration?.tags, [["n", pubkey]]);
+    }
   } finally {
     wire.close();
     await alice.close();

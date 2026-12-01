@@ -9,7 +9,7 @@ Chirli receives both standard NIP-17 and the PsstPsst NIP-4E profile in either B
 
 ## Key selection and envelopes
 
-At startup, the Bot publishes its inbox relays (kind `10050`) and, when applicable, its messaging key (kind `10044`). It verifies peer declarations and can also learn a peer's messaging key from an authenticated incoming seal. See [relay routing](RELAYS.md) for discovery, fallback and caching.
+At startup, the Bot announces its inbox relays (kind `10050`) and its messaging key (kind `10044`). It verifies peer declarations and can also learn a peer's messaging key from an authenticated incoming seal. See [relay routing](RELAYS.md) for discovery, fallback and caching.
 
 - **Standard peer.** The Bot uses an empty-tag seal, a randomized seal timestamp and identity-key NIP-44, including when the Bot is in split-key mode.
 - **Extension peer.** The Bot uses the first `n` seal tag and the message timestamp. Both encryption layers target the peer's verified messaging key.
@@ -19,7 +19,7 @@ Public giftwrap routing uses the recipient's stable identity key. Self copies us
 
 ## Compatibility and key custody
 
-`nip4eCompatibility: false` suppresses the identity-key `10044` announcement in NIP-17 mode. Both modes still receive both supported formats. Split mode announces its current split key.
+NIP-17 mode announces the account's own public key in the `n` tag. NIP-4E mode announces its current split key. Both modes receive both supported formats. The SDK accepts the legacy `nip4eCompatibility` option for compatibility. Either value publishes the announcement.
 
 A valid declaration or authenticated seal is evidence that a peer supports the extension. Metadata is limited to what the configured relays and local storage have observed. If another device publishes a conflicting key, use the [key migration procedure](KEYS.md#explicit-migration-and-upgrade).
 

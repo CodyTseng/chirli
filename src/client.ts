@@ -131,6 +131,7 @@ export interface CommonClientOptions {
   publicInbox?: PublicInboxOptions;
   metadataCache?: false | MetadataCacheOptions;
   keySync?: false | KeySyncOptions;
+  /** @deprecated Both modes always publish their messaging public key. */
   nip4eCompatibility?: boolean;
   reconnect?: false | ReconnectOptions;
   recovery?: false | RecoveryOptions;
@@ -239,7 +240,7 @@ export class Client {
   private readonly account: Identity;
 
   readonly mode: ProtocolMode;
-  readonly nip4eCompatibility: boolean;
+  readonly nip4eCompatibility = true;
   private keys: EncryptionKeys;
   private rotationTimer?: ReturnType<typeof setTimeout>;
   private protocol: MessagingProtocol;
@@ -328,8 +329,6 @@ export class Client {
     }
     this.mode = options.mode ?? "nip17";
     const scope = protocolScope(this.mode, this.account);
-    this.nip4eCompatibility =
-      this.mode === "nip4e" || options.nip4eCompatibility !== false;
     if (options.transport && options.transportOptions) {
       throw new TypeError("Choose transport or transportOptions, not both");
     }
@@ -1437,8 +1436,7 @@ export class Client {
   }
 
   private async publishKeyMetadata(options?: AnnounceOptions) {
-    if (this.nip4eCompatibility) await this.keys.announce(options);
-    else await this.keys.prepare();
+    await this.keys.announce(options);
   }
 
   // Discovery metadata can fail independently of inbox availability and key custody.
