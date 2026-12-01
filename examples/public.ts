@@ -62,17 +62,16 @@ try {
   console.log("kind 14 /ping -> encrypted pong");
   const author = await userSigner.getPublicKey(),
     target = npubEncode(bot.pubkey);
-  const root = await userSigner.signEvent({
+  const root = await user.publishEvent({
     kind: 1,
-    created_at: Math.floor(Date.now() / 1000),
-    tags: [],
     content: `/ping@nostr:${target}`,
+    tags: [],
+    created_at: Math.floor(Date.now() / 1000),
   });
-  await wire.publish(relays, root);
   await bot.idle();
   assert.equal(publicReplies.at(-1), "pong");
   console.log("kind 1 /ping -> public kind 1111 pong");
-  const comment = await userSigner.signEvent({
+  const comment = await user.publishEvent({
     kind: 1111,
     created_at: Math.floor(Date.now() / 1000),
     tags: [
@@ -85,7 +84,6 @@ try {
     ],
     content: `/ping@nostr:${target}`,
   });
-  await wire.publish(relays, comment);
   await bot.idle();
   assert.equal(publicReplies.at(-1), "pong");
   console.log("kind 1111 /ping -> public kind 1111 pong");

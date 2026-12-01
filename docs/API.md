@@ -117,6 +117,24 @@ A `Message` contains rumor `id`, identity `sender`, peer `conversation`, `text`,
 
 `send(peerPubkey, nonemptyText, options?)` returns `{id, status}`, where status is `relay-accepted` or `pending`.
 
+### Publish events and public posts
+
+After `await bot.start()`, use `publishEvent(template, relays?)` to sign and publish a Nostr event with the bot's account key. The template contains `kind`, `content`, `tags` and `created_at` in Unix seconds. Set `kind: 1` to publish a text note.
+
+```ts
+const template = {
+  kind: 1,
+  content: "The project wiki is live.",
+  tags: [["t", "updates"]],
+  created_at: Math.floor(Date.now() / 1000),
+};
+const note = await bot.publishEvent(template);
+```
+
+Omit `relays` to use the bot's effective `writeRelays`. To choose the destinations for one event, pass a nonempty array of `ws://` or `wss://` URLs as the second argument. The list replaces the defaults for that call and duplicate URLs are coalesced.
+
+The method returns the signed event after at least one destination relay accepts it. Signing and publication failures reject, and this call is outside the durable outbox. `stop()` and `close()` wait for in-flight publications to settle and reject new publication requests once shutdown begins. Event contents are sent as supplied. Use `send()` to send an encrypted private message and `reply()` to construct a threaded reply.
+
 ### Upload file bytes
 
 ```ts

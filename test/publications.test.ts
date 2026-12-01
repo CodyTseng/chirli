@@ -6,8 +6,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { matchFilter, verifyEvent, type Event } from "nostr-tools";
 import {
+  Bot as PublicBot,
   generateSecretKey,
   nsecSigner,
   DEFAULT_DISCOVERY_RELAYS,
@@ -73,6 +75,170 @@ test("read/write defaults, role overrides and canonical NIP-65 tags", () => {
     [["ws://dm.invalid"], [], ["ws://write.invalid"]],
   );
 });
+function textNote(content: string) {
+  return {
+    kind: 1,
+    content,
+    tags: [],
+    created_at: Math.floor(Date.now() / 1000),
+  };
+}
+
+test("proactive publication defaults to write relays and accepts explicit destinations", async () => {
+  const write = await testRelay();
+  const dm = await testRelay();
+  const custom = await testRelay();
+  const signer = nsecSigner(generateSecretKey());
+  let alter = false;
+  const bot = new PublicBot({
+    signer: {
+      ...signer,
+      signEvent: (template) =>
+        signer.signEvent(
+          alter ? { ...template, content: "altered" } : template,
+        ),
+    },
+    database: ":memory:",
+    writeRelays: [write.url],
+    dmRelays: [dm.url],
+    readRelays: [],
+    discoveryRelays: [dm.url],
+  });
+  try {
+    await bot.start();
+    const post = await bot.publishEvent(textNote("First post"));
+    const customNote = { ...textNote("Earlier post"), created_at: 0 };
+    const backdated = await bot.publishEvent(customNote, [
+      custom.url,
+      `${custom.url}/`,
+    ]);
+    assert.equal(backdated.pubkey, bot.pubkey);
+    assert.ok(verifyEvent(backdated));
+    assert.equal(custom.events.get(backdated.id)?.created_at, 0);
+    assert.equal(write.events.has(backdated.id), false);
+    assert.equal(dm.events.has(backdated.id), false);
+    await assert.rejects(
+      bot.publishEvent({ ...customNote, created_at: -1 }),
+      /Invalid Nostr event template/,
+    );
+    await assert.rejects(
+      bot.publishEvent(customNote, []),
+      /nonempty array of WebSocket URLs/,
+    );
+    for (const url of ["https://relay.invalid", `${custom.url}/#`]) {
+      await assert.rejects(
+        bot.publishEvent(customNote, [url]),
+        /nonempty array of WebSocket URLs/,
+      );
+    }
+    const template = {
+      kind: 7,
+      content: "+",
+      created_at: post.created_at,
+      tags: [
+        ["e", post.id],
+        ["p", post.pubkey],
+      ],
+    };
+    const event = await bot.publishEvent(template);
+    assert.deepEqual(
+      [event.kind, event.content, event.created_at, event.tags],
+      [template.kind, template.content, template.created_at, template.tags],
+    );
+    for (const signed of [post, event]) {
+      assert.equal(signed.pubkey, bot.pubkey);
+      assert.ok(verifyEvent(signed));
+      assert.equal(write.events.get(signed.id)?.sig, signed.sig);
+      assert.equal(dm.events.has(signed.id), false);
+      assert.equal(custom.events.has(signed.id), false);
+    }
+
+    alter = true;
+    await assert.rejects(
+      bot.publishEvent(template),
+      /invalid or altered event/,
+    );
+    alter = false;
+    write.reject(true);
+    await assert.rejects(bot.publishEvent(textNote("Rejected post")));
+    write.reject(false);
+    await bot.flushOutbox();
+    assert.deepEqual(
+      [...write.events.values()]
+        .filter(({ kind }) => kind === 1)
+        .map(({ id }) => id),
+      [post.id],
+    );
+  } finally {
+    await bot.close();
+    await Promise.all([write.close(), dm.close(), custom.close()]);
+  }
+});
+
+for (const shutdown of ["stop", "close"] as const) {
+  test(`${shutdown} waits for proactive publication during signing`, async () => {
+    const relay = await testRelay();
+    const signer = nsecSigner(generateSecretKey());
+    let beginSigning!: () => void;
+    let releaseSigning!: () => void;
+    const signing = new Promise<void>((resolve) => {
+      beginSigning = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseSigning = resolve;
+    });
+    const bot = new PublicBot({
+      signer: {
+        ...signer,
+        async signEvent(template) {
+          if (template.content === "In-flight post") {
+            beginSigning();
+            await gate;
+          }
+          return signer.signEvent(template);
+        },
+      },
+      database: ":memory:",
+      relays: [relay.url],
+      readRelays: [],
+    });
+    try {
+      await bot.start();
+      const publishing = bot.publishEvent(textNote("In-flight post"));
+      await signing;
+      let stopped = false;
+      const stopping = bot[shutdown]().then(() => {
+        stopped = true;
+      });
+      await assert.rejects(
+        bot.publishEvent(textNote("New post during shutdown")),
+        /start the bot|closed or closing/i,
+      );
+      await setImmediate();
+      assert.equal(stopped, false);
+      releaseSigning();
+      const event = await publishing;
+      await stopping;
+      assert.equal(relay.events.get(event.id)?.content, "In-flight post");
+      if (shutdown === "stop") {
+        await assert.rejects(
+          bot.publishEvent(textNote("New post after stop")),
+          /start the bot/i,
+        );
+        await bot.start();
+        const restarted = await bot.publishEvent(
+          textNote("Post after restart"),
+        );
+        assert.ok(relay.events.has(restarted.id));
+      }
+    } finally {
+      releaseSigning();
+      await bot.close();
+      await relay.close();
+    }
+  });
+}
+
 for (const mode of ["nip17", "nip4e"] as const)
   test(`${mode}: start auto-publishes commands and role metadata to distinct local relays`, async () => {
     const dm = await testRelay(),

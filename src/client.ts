@@ -23,7 +23,7 @@ import {
   type ThreadOptions,
   type ThreadResult,
 } from "./public-thread.js";
-import { getEventHash, type Event } from "nostr-tools";
+import { getEventHash, type Event, type EventTemplate } from "nostr-tools";
 import { identityFromSigner } from "./signers.js";
 import type { Signer } from "./signer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -37,6 +37,8 @@ import {
   fileRumor,
   hexKey,
   reactionRumor,
+  signChecked,
+  validTimestamp,
   replyTarget,
   rumor,
   timestamp,
@@ -76,6 +78,7 @@ import {
   type MetadataCacheOptions,
 } from "./messaging-metadata.js";
 import { Announcements, type Announcement } from "./announcements.js";
+import { websocketURL } from "./metadata.js";
 import {
   blossomList,
   dmList,
@@ -255,6 +258,7 @@ export class Client {
   private running = false;
   private dmActivatedAt?: number;
   private closed = false;
+  private readonly publications = new Set<Promise<Event>>();
   private starting?: Promise<void>;
   private stopping?: Promise<void>;
   private closing?: Promise<void>;
@@ -980,6 +984,7 @@ export class Client {
   private async drainStop(metadata: Promise<void>) {
     await this.drainInbox();
     await this.publicInbox?.idle();
+    await Promise.allSettled(this.publications);
     if (this.flushing) {
       await this.flushing.catch(() => {});
     }
@@ -1559,6 +1564,53 @@ export class Client {
       encryptionPubkey: metadata.encryptionPubkey,
       relays: metadata.relays,
     };
+  }
+
+  async publishEvent(
+    template: EventTemplate,
+    relays: readonly string[] = this.options.writeRelays,
+  ): Promise<Event> {
+    this.assertOpen();
+    if (!this.running)
+      throw new Error("Start the bot before publishing events");
+    const { kind, content, tags, created_at } = template;
+    if (
+      !Number.isInteger(kind) ||
+      kind < 0 ||
+      kind > 65535 ||
+      typeof content !== "string" ||
+      !validTimestamp(created_at) ||
+      !Array.isArray(tags) ||
+      !Array.from(tags).every(
+        (tag) =>
+          Array.isArray(tag) &&
+          Array.from(tag).every((value) => typeof value === "string"),
+      )
+    ) {
+      throw new TypeError("Invalid Nostr event template");
+    }
+    const snapshot = {
+      kind,
+      content,
+      created_at,
+      tags: tags.map((tag) => tag.slice()),
+    };
+    const destinations = Array.isArray(relays) ? Array.from(relays) : [];
+    if (!destinations.length || !destinations.every(websocketURL)) {
+      throw new TypeError("relays must be a nonempty array of WebSocket URLs");
+    }
+    const targets = relayUnion(destinations);
+    const publication = Promise.resolve().then(async () => {
+      const event = await signChecked(this.account, snapshot);
+      await this.transport.publish(targets, event);
+      return event;
+    });
+    this.publications.add(publication);
+    try {
+      return await publication;
+    } finally {
+      this.publications.delete(publication);
+    }
   }
 
   async publishCommand(definition: CommandDefinition) {

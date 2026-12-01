@@ -51,7 +51,7 @@ export function websocketURL(value: unknown): value is string {
       !!url.hostname &&
       !url.username &&
       !url.password &&
-      !url.hash
+      !url.href.includes("#")
     );
   } catch {
     return false;

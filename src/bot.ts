@@ -22,7 +22,7 @@ import type {
   MessageHandler,
 } from "./bot-handlers.js";
 import type { BotCommandDefinition, DiscoverCommandsOptions } from "./nipcd.js";
-import type { Event } from "nostr-tools";
+import type { Event, EventTemplate } from "nostr-tools";
 import type { Rumor } from "./protocol.js";
 import type { ThreadOptions } from "./public-thread.js";
 import type { Message, MessageListOptions } from "./store.js";
@@ -235,6 +235,12 @@ export class Bot<S = Record<string, unknown>> {
   }
   async thread(event: Event | Rumor, options?: ThreadOptions) {
     return this.#ready().thread(event, options);
+  }
+  async publishEvent(
+    template: EventTemplate,
+    relays?: readonly string[],
+  ): Promise<Event> {
+    return this.#ready().publishEvent(template, relays);
   }
   send(peer: string, text: string, options?: SendOptions) {
     return this.#ready().send(peer, text, options);
