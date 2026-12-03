@@ -129,6 +129,7 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
           : undefined,
       discoveryRelays: config.discoveryRelays,
       keySync: config.keySync,
+      profile: config.profile,
     });
 
     bot.onError((error, message) => {

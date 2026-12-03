@@ -3,6 +3,7 @@ import {
   DEFAULT_DM_RELAYS,
   DEFAULT_READ_RELAYS,
   DEFAULT_WRITE_RELAYS,
+  type ProfileOptions,
 } from "chirli";
 export class ConfigurationError extends Error {}
 export type LiveConfiguration = {
@@ -14,6 +15,7 @@ export type LiveConfiguration = {
   discoveryRelays: string[];
   database: string;
   mode: "nip17" | "nip4e";
+  profile: ProfileOptions;
   allowlist?: string[];
   rotation?: {
     intervalMs: number;
@@ -228,6 +230,11 @@ export function configuration(env: NodeJS.ProcessEnv): LiveConfiguration {
     rotation,
     outboxRetryMs,
     relayTimeoutMs,
+    profile: {
+      name: env.CHIRLI_PROFILE_NAME,
+      bio: env.CHIRLI_PROFILE_BIO,
+      lightningAddress: env.CHIRLI_PROFILE_LIGHTNING_ADDRESS,
+    },
     keySync: env.CHIRLI_KEY_SYNC === "0" ? false : { timeoutMs: syncTimeout },
     timing: env.CHIRLI_TIMING === "1",
     allowlist:

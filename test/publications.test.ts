@@ -533,6 +533,214 @@ test("discovery failure or a slow discovery attempt cannot block readiness or qu
   }
 });
 
+test("configured profile updates only selected fields and preserves tags from a prior write relay", async () => {
+  const write = await testRelay();
+  const previous = await testRelay();
+  const signer = nsecSigner(generateSecretKey());
+  const tags = [["emoji", "bot", "https://example.invalid/bot.png"]];
+  const original = {
+    name: "Old name",
+    about: "Existing bio",
+    display_name: "Display alias",
+    lud06: "legacy address",
+    picture: "https://example.invalid/avatar.png",
+    custom: { value: [true, null, 12] },
+  };
+  const precise = '"precise":[9007199254740993,1e400,-0]';
+  const originalContent = JSON.stringify(original).replace(
+    /}$/,
+    `,${precise}}`,
+  );
+  const now = Math.floor(Date.now() / 1000);
+  const roles = await signer.signEvent({
+    kind: 10002,
+    content: "",
+    tags: [["r", previous.url, "write"]],
+    created_at: now - 10,
+  });
+  write.events.set(roles.id, roles);
+  const oldProfile = await signer.signEvent({
+    kind: 0,
+    content: originalContent,
+    tags,
+    created_at: now,
+  });
+  previous.events.set(oldProfile.id, oldProfile);
+  const profile = {
+    name: "Configured name",
+    lightningAddress: "bot@example.invalid",
+  };
+  const bot = new PublicBot({
+    signer,
+    database: ":memory:",
+    writeRelays: [write.url],
+    dmRelays: [write.url],
+    readRelays: [previous.url],
+    discoveryRelays: [write.url],
+    profile,
+  });
+  profile.name = "Changed after construction";
+  try {
+    await bot.start();
+    const events = () =>
+      [...write.events.values()].filter(({ kind }) => kind === 0);
+    const [event] = events();
+    assert.equal(events().length, 1);
+    assert.ok(verifyEvent(event));
+    assert.equal(event.pubkey, bot.pubkey);
+    assert.ok(event.created_at > now);
+    assert.deepEqual(event.tags, tags);
+    assert.ok(event.content.includes(precise));
+    assert.deepEqual(JSON.parse(event.content), {
+      ...JSON.parse(originalContent),
+      name: "Configured name",
+      lud16: "bot@example.invalid",
+    });
+    assert.equal(previous.events.has(event.id), false);
+    await bot.announce();
+    await bot.stop();
+    await bot.start();
+    assert.deepEqual(
+      events().map(({ id }) => id),
+      [event.id],
+    );
+  } finally {
+    await bot.close();
+    await Promise.all([write.close(), previous.close()]);
+  }
+});
+
+test("profile initialization waits for a successful lookup and omission leaves the profile alone", async () => {
+  const f = fixture();
+  const signer = nsecSigner(generateSecretKey());
+  let profileQueries = 0;
+  let profileFailure = true;
+  f.transport.query = async (_urls, filter) => {
+    if (filter.kinds?.includes(0)) {
+      profileQueries++;
+      if (profileFailure) throw new Error("Profile relay offline");
+    }
+    return f.calls
+      .map(({ event }) => event)
+      .filter((event) => matchFilter(filter, event));
+  };
+  const options = {
+    signer,
+    database: ":memory:",
+    relays: ["ws://write.invalid"],
+    readRelays: [],
+    transport: f.transport,
+  };
+  const unset = new PublicBot(options);
+  try {
+    await unset.start();
+    assert.equal(profileQueries, 0);
+    assert.equal(
+      f.calls.some(({ event }) => event.kind === 0),
+      false,
+    );
+  } finally {
+    await unset.close();
+  }
+  const bot = new PublicBot({ ...options, profile: { bio: "Public bio" } });
+  const errors: unknown[] = [];
+  bot.onError((error) => {
+    errors.push(error);
+  });
+  const profiles = () => f.calls.filter(({ event }) => event.kind === 0);
+  try {
+    await bot.start();
+    assert.ok(profileQueries > 0);
+    assert.ok(
+      errors.some(
+        (error) =>
+          error instanceof Error && /profile lookup failed/.test(error.message),
+      ),
+    );
+    assert.deepEqual(profiles(), []);
+    profileFailure = false;
+    await bot.announce();
+    assert.equal(profiles().length, 1);
+    assert.deepEqual(JSON.parse(profiles()[0].event.content), {
+      about: "Public bio",
+    });
+    assert.deepEqual(profiles()[0].event.tags, []);
+    await bot.announce();
+    assert.equal(profiles().length, 1);
+  } finally {
+    await bot.close();
+  }
+});
+
+test("profile retry remembers a failed old write relay after publishing new relay settings", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "chirli-profile-"));
+  const f = fixture();
+  const signer = nsecSigner(generateSecretKey());
+  const write = "ws://write.invalid";
+  const previous = "ws://previous.invalid";
+  const oldRoles = await signer.signEvent({
+    kind: 10002,
+    content: "",
+    tags: [["r", previous, "write"]],
+    created_at: 10,
+  });
+  const oldProfile = await signer.signEvent({
+    kind: 0,
+    content: JSON.stringify({ picture: "https://example.invalid/avatar.png" }),
+    tags: [],
+    created_at: 11,
+  });
+  let offline = true;
+  f.transport.query = async (urls, filter) => {
+    if (filter.kinds?.includes(0) && urls.includes(previous) && offline)
+      throw new Error("Old write relay offline");
+    return [
+      ...(urls.includes(write) ? [oldRoles] : []),
+      ...(urls.includes(previous) ? [oldProfile] : []),
+      ...f.calls
+        .filter((call) => urls.some((url) => call.urls.includes(url)))
+        .map(({ event }) => event),
+    ].filter((event) => matchFilter(filter, event));
+  };
+  const options = {
+    signer,
+    database: join(directory, "bot.sqlite"),
+    transport: f.transport,
+    relays: [write],
+    readRelays: [],
+    profile: { name: "Bot" },
+  };
+  const first = new PublicBot(options);
+  const second = new PublicBot(options);
+  try {
+    await first.start();
+    assert.equal(
+      f.calls.some(({ event }) => event.kind === 0),
+      false,
+    );
+    assert.ok(
+      f.calls.some(
+        ({ event }) =>
+          event.kind === 10002 &&
+          event.tags.some((tag) => tag[1] === `${write}/`),
+      ),
+    );
+    await first.close();
+    offline = false;
+    await second.start();
+    const profiles = f.calls.filter(({ event }) => event.kind === 0);
+    assert.equal(profiles.length, 1);
+    assert.deepEqual(JSON.parse(profiles[0].event.content), {
+      picture: "https://example.invalid/avatar.png",
+      name: "Bot",
+    });
+  } finally {
+    await first.close();
+    await second.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("startup inherits verified account lists and skips unchanged announcements across restarts", async () => {
   const directory = await mkdtemp(join(tmpdir(), "chirli-account-lists-"));
   const signer = nsecSigner(generateSecretKey());

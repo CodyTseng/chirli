@@ -120,6 +120,7 @@ export type { MetadataCacheOptions } from "./messaging-metadata.js";
 export type { KeySyncOptions } from "./key-sync.js";
 
 export type { CommandSyncResult } from "./commands.js";
+export type { ProfileOptions } from "./account-profile.js";
 
 export { allowlist } from "./allowlist.js";
 export {

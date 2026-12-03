@@ -60,6 +60,7 @@ export class Bot<S = Record<string, unknown>> {
     const { sessionStore, ...options } = input;
     this.#options = {
       ...options,
+      profile: structuredClone(options.profile),
       relays: options.relays?.slice(),
       dmRelays: options.dmRelays?.slice(),
       readRelays: options.readRelays?.slice(),

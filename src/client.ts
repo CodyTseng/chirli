@@ -80,6 +80,11 @@ import {
 import { Announcements, type Announcement } from "./announcements.js";
 import { websocketURL } from "./metadata.js";
 import {
+  profileFields,
+  syncAccountProfile,
+  type ProfileOptions,
+} from "./account-profile.js";
+import {
   blossomList,
   dmList,
   latestAccountLists,
@@ -131,6 +136,7 @@ export interface IntakeMetadata {
 }
 
 export interface CommonClientOptions {
+  profile?: ProfileOptions;
   publicInbox?: PublicInboxOptions;
   metadataCache?: false | MetadataCacheOptions;
   keySync?: false | KeySyncOptions;
@@ -205,6 +211,7 @@ export class Client {
       relays: string[];
     };
   private metadataLookupRelays: string[];
+  private readonly profile: Record<string, string>;
   private readonly inheritedLists: {
     dm: boolean;
     read: boolean;
@@ -292,6 +299,7 @@ export class Client {
     rejectRemovedIntakeOptions(input);
     const { identity, ...configuration } = input;
     const roles = relayRoles(configuration);
+    this.profile = profileFields(configuration.profile);
     this.inheritedLists = {
       dm:
         configuration.dmRelays === undefined &&
@@ -685,7 +693,11 @@ export class Client {
       if (this.managesCommandCatalog) await this.syncCommands();
       if (!current()) return;
 
-      if (publishMetadata) await this.publishMetadata();
+      if (publishMetadata) {
+        await this.publishProfile(current);
+        if (!current()) return;
+        await this.publishMetadata();
+      }
       if (!current()) return;
 
       this.dmActivatedAt = this.coreStore.ensureDmActivation(
@@ -1430,7 +1442,9 @@ export class Client {
       await this.metadata.start();
       await this.publishKeyMetadata(options);
       if (this.managesCommandCatalog) await this.syncCommands();
-      await this.publishMetadata();
+      if (!active()) return;
+      await this.publishProfile(active);
+      if (active()) await this.publishMetadata();
     })().finally(() => {
       if (this.announcing === task) {
         this.announcing = undefined;
@@ -1442,6 +1456,30 @@ export class Client {
 
   private async publishKeyMetadata(options?: AnnounceOptions) {
     await this.keys.announce(options);
+  }
+
+  private async publishProfile(active: () => boolean) {
+    if (!this.accountListsReady || !Object.keys(this.profile).length) return;
+    const { writeRelays, discoveryRelays } = this.options;
+    const roles = this.knownAccountLists.find(({ kind }) => kind === 10002);
+    const previousWrites = roles
+      ? advertisedRelays(roles.tags, "write").slice(0, 5)
+      : [];
+    await syncAccountProfile(
+      this.account,
+      this.coreStore,
+      this.transport,
+      this.profile,
+      {
+        write: writeRelays.slice(),
+        discovery: discoveryRelays,
+        previousWrites,
+        configured: this.metadata.configuredRelays,
+      },
+      active,
+    ).catch((error) => {
+      if (active()) this.report(error);
+    });
   }
 
   // Discovery metadata can fail independently of inbox availability and key custody.

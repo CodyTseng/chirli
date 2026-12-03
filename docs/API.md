@@ -36,6 +36,7 @@ Construct the Bot and register handlers before calling `start()`. `start()` reso
 | `dmRelays` | Inbox/delivery role; nonempty |
 | `readRelays` | Listen for public events and advertise where to send tagged events; `[]` disables public listening |
 | `writeRelays` | Public metadata/command role; nonempty |
+| `profile` | Optional public account fields: `name`, `bio`, `lightningAddress` |
 | `discoveryRelays` | Find peers' NIP-65 relay lists and distribute public account announcements; `[]` omits this role |
 | `publicInbox` | Optional `thread` settings for public thread lookups. See [public input](PUBLIC.md). |
 | `blossomServers` | Ordered upload servers; defaults to `https://blossom.jumble.social/`; `[]` disables file uploads |
@@ -52,11 +53,31 @@ Construct the Bot and register handlers before calling `start()`. `start()` reso
 
 Omitted relay roles use exported `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WRITE_RELAYS` and `DEFAULT_DISCOVERY_RELAYS` unless overridden by the `relays` shorthand. The account, mode and storage codec are fixed for a Bot's lifetime. Use a fresh database for this storage format; earlier pre-release databases are not migrated. Preserve credentials, this database and any storage key across restarts.
 
+### Account profile
+
+```ts
+const bot = new Bot({
+  signer,
+  profile: {
+    name: "Project Bot",
+    bio: "Publishes project updates.",
+    lightningAddress: "bot@example.com",
+  },
+});
+await bot.start();
+```
+
+`start()` and `announce()` compare configured fields with the latest verified kind-0 event for the account. `name`, `bio`, and `lightningAddress` map to `name`, `about`, and `lud16`. Omitted fields, other metadata keys, and existing event tags are preserved. An explicitly empty string sets that field to an empty string. If all configured fields already match, no new event is published. If no profile is found and there is no local copy, the new event contains the configured fields. A previously verified local copy can restore a missing profile.
+
+Profile lookups use the effective write relays, up to five write relays from the account's previous announcement, and discovery relays. The updated profile goes to the effective write relays. A failed lookup or unparseable profile is reported to `onError` and leaves the remote profile untouched. A publication failure is also reported to `onError`; the next `start()` or `announce()` reads the profile again before trying an update.
+
+The live examples accept `CHIRLI_PROFILE_NAME`, `CHIRLI_PROFILE_BIO`, and `CHIRLI_PROFILE_LIGHTNING_ADDRESS` in `.env.chirli` or the environment.
+
 ## Lifecycle
 
 | Method | Behavior |
 | --- | --- |
-| `announce(options?)` | Explicitly publish account key/relay metadata and synchronize registered commands |
+| `announce(options?)` | Explicitly publish account key/relay metadata and configured profile, and synchronize registered commands |
 | `start()` | Resolve the signer, publish key/relay metadata, synchronize commands, open inbox and retry pending outgoing deliveries |
 | `idle()` | Drain ordered crypto intake and currently queued handlers |
 | `requestStop()` | Request shutdown from a handler without awaiting its own drain |
