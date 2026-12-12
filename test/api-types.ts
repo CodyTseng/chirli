@@ -20,6 +20,8 @@ function configurations(
 ) {
   const options: BotOptions = { signer, messageStorage };
   void new Bot(options);
+  // @ts-expect-error Startup handles account announcements.
+  void new Bot(options).announce();
   void new Bot({ signer, transportOptions: { eoseTimeoutMs: 25000 } });
   void new Bot({ signer, mode: "nip4e", keyRotation: { intervalMs: 1000 } });
   // @ts-expect-error Replacing internal persistence is not supported.

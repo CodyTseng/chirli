@@ -24,10 +24,6 @@ export interface KeyRotationOptions {
   legacyMaxAgeMs?: number;
 }
 
-export interface AnnounceOptions {
-  replaceEncryptionKey?: string;
-}
-
 interface Key {
   secret: string;
   since: number;
@@ -425,16 +421,29 @@ export class EncryptionKeys {
     });
   }
 
-  async announce(options: AnnounceOptions = {}) {
+  async announce(replaceEncryptionKey?: string) {
     await this.serialize(async () => {
+      const pending = this.state.pending;
       await this.resume();
       const current = await this.declaration(),
         old = current?.tags.find((t) => t[0] === "n")?.[1];
+      // Only this retry can confirm the previous key after resume published its replacement.
       if (
-        options.replaceEncryptionKey !== undefined &&
-        (!hexKey(options.replaceEncryptionKey) ||
-          old !== options.replaceEncryptionKey ||
-          !this.knows(options.replaceEncryptionKey))
+        pending &&
+        !pending.secret &&
+        current?.id === pending.event.id &&
+        replaceEncryptionKey !== undefined &&
+        replaceEncryptionKey !== old &&
+        pending.previous === replaceEncryptionKey &&
+        this.knows(replaceEncryptionKey)
+      ) {
+        return;
+      }
+      if (
+        replaceEncryptionKey !== undefined &&
+        (!hexKey(replaceEncryptionKey) ||
+          old !== replaceEncryptionKey ||
+          !this.knows(replaceEncryptionKey))
       ) {
         throw new Error(
           "replaceEncryptionKey must match the latest declaration and a locally available decryption key",
@@ -442,7 +451,7 @@ export class EncryptionKeys {
       }
       await this.accept(current, [
         this.current(),
-        ...(options.replaceEncryptionKey ? [options.replaceEncryptionKey] : []),
+        ...(replaceEncryptionKey ? [replaceEncryptionKey] : []),
       ]);
       if (current && old === this.current()) {
         // Reuse the signed declaration but rebroadcast to current write/DM sets.

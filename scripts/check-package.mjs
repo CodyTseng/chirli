@@ -157,6 +157,7 @@ const wire = {
 for (const mode of ['nip4e', 'nip17']) {
   const signer = nsecSigner(generateSecretKey());
   const bot = new Bot({mode, signer, database:':memory:', transport:wire, relays:['ws://unused.invalid']});
+  assert.equal('announce' in bot, false);
   bot.use(inboundAllowlist([]));
   bot.use(requestTiming({onTiming:()=>{}}));
   bot.command({command:'ping',scopes:['kind:14'],args:z.object({text:z.string().optional().meta({label:'Text',nipcdType:'text'})})}, async ctx => { await ctx.reply('pong'); });

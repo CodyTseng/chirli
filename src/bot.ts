@@ -11,10 +11,10 @@ import {
   type ErrorHandler,
   type IntakeMetadata,
   type SendOptions,
+  type StartOptions,
   type MessageObserver,
 } from "./client.js";
 import { BotHandlers, type Middleware } from "./bot-handlers.js";
-import type { AnnounceOptions } from "./keys.js";
 import type {
   BotCommandOptions,
   CommandHandler,
@@ -171,14 +171,16 @@ export class Bot<S = Record<string, unknown>> {
     };
   }
 
-  start(): Promise<void> {
+  start({ replaceEncryptionKey }: StartOptions = {}): Promise<void> {
     if (this.#closing)
       return Promise.reject(new Error("Bot is closed or closing"));
-    if (this.#stopping) return this.#stopping.then(() => this.start());
+    if (this.#stopping)
+      return this.#stopping.then(() => this.start({ replaceEncryptionKey }));
     const generation = this.#generation;
     this.#starting ??= this.#open()
       .then((client) => {
-        if (this.#generation === generation) return client.start(true);
+        if (this.#generation === generation)
+          return client.start(true, replaceEncryptionKey);
       })
       .finally(() => {
         this.#starting = undefined;
@@ -220,9 +222,6 @@ export class Bot<S = Record<string, unknown>> {
   requestStop() {
     this.#generation++;
     this.#ready().requestStop();
-  }
-  async announce(options?: AnnounceOptions) {
-    await (await this.#open()).announce(options);
   }
   async reply(event: Event | Rumor, text: string, options?: SendOptions) {
     return this.#ready().reply(event, text, options);

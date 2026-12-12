@@ -18,7 +18,7 @@ export class Nip4eCompatibilityError extends Error {
     readonly code: "NIP4E_KEY_CONFLICT" | "NIP4E_DECLARATION_INVALID",
   ) {
     super(
-      `Cannot use the configured encryption key: existing NIP-4E declaration conflicts or is invalid (${code}). Keep the declared key, use a separate identity, or explicitly migrate a locally held key with announce({replaceEncryptionKey}).`,
+      `Cannot use the configured encryption key: existing NIP-4E declaration conflicts or is invalid (${code}). Keep the declared key, use a separate identity, or explicitly migrate a locally held key with start({replaceEncryptionKey}).`,
     );
     this.name = "Nip4eCompatibilityError";
   }

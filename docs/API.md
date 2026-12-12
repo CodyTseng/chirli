@@ -67,9 +67,9 @@ const bot = new Bot({
 await bot.start();
 ```
 
-`start()` and `announce()` compare configured fields with the latest verified kind-0 event for the account. `name`, `bio`, and `lightningAddress` map to `name`, `about`, and `lud16`. Omitted fields, other metadata keys, and existing event tags are preserved. An explicitly empty string sets that field to an empty string. If all configured fields already match, no new event is published. If no profile is found and there is no local copy, the new event contains the configured fields. A previously verified local copy can restore a missing profile.
+`start()` compares configured fields with the latest verified kind-0 event for the account. `name`, `bio`, and `lightningAddress` map to `name`, `about`, and `lud16`. Omitted fields, other metadata keys, and existing event tags are preserved. An explicitly empty string sets that field to an empty string. If all configured fields already match, no new event is published. If no profile is found and there is no local copy, the new event contains the configured fields. A previously verified local copy can restore a missing profile.
 
-Profile lookups use the effective write relays, up to five write relays from the account's previous announcement, and discovery relays. The updated profile goes to the effective write relays. A failed lookup or unparseable profile is reported to `onError` and leaves the remote profile untouched. A publication failure is also reported to `onError`; the next `start()` or `announce()` reads the profile again before trying an update.
+Profile lookups use the effective write relays, up to five write relays from the account's previous announcement, and discovery relays. The updated profile goes to the effective write relays. A failed lookup or unparseable profile is reported to `onError` and leaves the remote profile untouched. A publication failure is also reported to `onError`. On the next startup, Chirli reads the profile again before trying an update.
 
 The live examples accept `CHIRLI_PROFILE_NAME`, `CHIRLI_PROFILE_BIO`, and `CHIRLI_PROFILE_LIGHTNING_ADDRESS` in `.env.chirli` or the environment.
 
@@ -77,8 +77,7 @@ The live examples accept `CHIRLI_PROFILE_NAME`, `CHIRLI_PROFILE_BIO`, and `CHIRL
 
 | Method | Behavior |
 | --- | --- |
-| `announce(options?)` | Explicitly publish account key/relay metadata and configured profile, and synchronize registered commands |
-| `start()` | Resolve the signer, publish key/relay metadata, synchronize commands, open inbox and retry pending outgoing deliveries |
+| `start(options?)` | Resolve the signer, sync account announcements and configured profile, sync commands when enabled, open inboxes and retry pending deliveries. Pass `replaceEncryptionKey` only for [mode migration](KEYS.md#explicit-migration-and-upgrade). |
 | `idle()` | Drain ordered crypto intake and currently queued handlers |
 | `requestStop()` | Request shutdown from a handler without awaiting its own drain |
 | `stop()` | Cancel subscriptions/timers/recovery and drain current work; Bot stays reusable |
@@ -184,7 +183,7 @@ const result = await bot.sendFile(peerPubkey, await readFile("report.pdf"), {
 
 `sendFile(peerPubkey, bytes, options?)` accepts a nonempty `Uint8Array` (including a Node.js `Buffer`) up to an encrypted upload size of 64 MiB. It encrypts first, then uses the same `uploadFile()` path. The optional `name`, `mimeType` (default `application/octet-stream`) and `replyTo` stay inside the encrypted attachment message. Like `send()`, it returns the message ID and `relay-accepted` or `pending` after an upload succeeds. The relay outbox retries the same encrypted message without uploading again; if all uploads fail, the call rejects and queues no message. A successful upload can remain on the server if the later message send fails.
 
-An omitted `blossomServers` inherits the latest verified BUD-03 kind 10063 list published by the account. If no list is found, Chirli uses `DEFAULT_BLOSSOM_SERVERS`. An explicit list takes precedence. `start()` and `announce()` publish changed lists to `writeRelays` and `discoveryRelays`. With `blossomServers: []`, Chirli publishes no Blossom list and does not clear an existing public list. Use HTTPS URLs with no credentials, query or fragment. Explicit HTTP loopback URLs are allowed for development. Chirli tries only the configured servers, in order. After the first upload succeeds, it tries BUD-04 mirroring concurrently on the remaining configured servers. Mirrors are best-effort: failures do not change the successful upload result. Mirror requests reuse the successful upload authorization and have a 10-second HTTP timeout. The authorization is restricted to configured server hostnames; mirrors never ask the signer to sign again. No unconfigured server is used.
+An omitted `blossomServers` inherits the latest verified BUD-03 kind 10063 list published by the account. If no list is found, Chirli uses `DEFAULT_BLOSSOM_SERVERS`. An explicit list takes precedence. `start()` publishes changed lists to `writeRelays` and `discoveryRelays`. With `blossomServers: []`, Chirli publishes no Blossom list and does not clear an existing public list. Use HTTPS URLs with no credentials, query or fragment. Explicit HTTP loopback URLs are allowed for development. Chirli tries only the configured servers, in order. After the first upload succeeds, it tries BUD-04 mirroring concurrently on the remaining configured servers. Mirrors are best-effort: failures do not change the successful upload result. Mirror requests reuse the successful upload authorization and have a 10-second HTTP timeout. The authorization is restricted to configured server hostnames; mirrors never ask the signer to sign again. No unconfigured server is used.
 
 The server receives ciphertext, ciphertext size/hash and a signed upload authorization identifying the bot. The recipient gets the URL and decryption metadata inside a NIP-17 kind-15 gift wrap. Chirli stores outgoing file metadata in local message history like other messages; use `storageKey` (and an appropriate custom store, if configured) to protect it at rest. This API sends private files only.
 

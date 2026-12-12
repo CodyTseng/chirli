@@ -5,6 +5,7 @@ import {
   Bot,
   generateSecretKey,
   nsecSigner,
+  Nip4eCompatibilityError,
   type Transport,
 } from "../src/index.js";
 import { MemoryRelay } from "../examples/_support.js";
@@ -243,5 +244,103 @@ test("closing during signer resolution prevents subscription and releases the Bo
     release();
     await bot.close();
     await local.close();
+  }
+});
+
+test("startup requires explicit confirmation to replace a declared encryption key just once", async () => {
+  const signer = nsecSigner(generateSecretKey());
+  const transport = new MemoryRelay().transport();
+  const options = {
+    signer,
+    transport,
+    database: ":memory:",
+    relays: ["wss://demo.invalid"],
+    keySync: false as const,
+  };
+  const standard = new Bot(options);
+  const split = new Bot({ ...options, mode: "nip4e" });
+  try {
+    await standard.start();
+    const identityKey = standard.pubkey;
+    await standard.close();
+    await assert.rejects(split.start(), Nip4eCompatibilityError);
+    await assert.rejects(
+      split.start({ replaceEncryptionKey: "0".repeat(64) }),
+      /replaceEncryptionKey must match/,
+    );
+    await split.start({ replaceEncryptionKey: identityKey });
+    const splitKey = split.encryptionKeys().currentPublicKey;
+    assert.notEqual(splitKey, identityKey);
+    await split.stop();
+    await split.start();
+    const [latest] = await transport.query(options.relays, {
+      authors: [identityKey],
+      kinds: [10044],
+    });
+    assert.deepEqual(latest.tags, [["n", splitKey]]);
+  } finally {
+    await Promise.all([standard.close(), split.close()]);
+    transport.close();
+    await signer.close();
+  }
+});
+
+test("retrying an interrupted migration resumes its signed declaration and opens the inbox", async () => {
+  const signer = nsecSigner(generateSecretKey());
+  const wire = new MemoryRelay().transport();
+  const relays = ["wss://demo.invalid"];
+  const migration = { replaceEncryptionKey: await signer.getPublicKey() };
+  const attempts: string[] = [];
+  let inboxes = 0;
+  const bot = new Bot({
+    signer,
+    relays,
+    database: ":memory:",
+    mode: "nip4e",
+    keySync: false,
+    dmRelays: relays,
+    recovery: false,
+    transport: {
+      ...wire,
+      async publish(urls, event) {
+        if (event.kind === 10044) {
+          attempts.push(event.id);
+          if (attempts.length === 1) throw new Error("Relay unavailable");
+        }
+        await wire.publish(urls, event);
+      },
+      subscribe(urls, filter, receive) {
+        if (filter.kinds?.includes(1059)) inboxes++;
+        return wire.subscribe(urls, filter, receive);
+      },
+    },
+  });
+  try {
+    await wire.publish(
+      relays,
+      await signer.signEvent({
+        kind: 10044,
+        created_at: 1,
+        tags: [["n", migration.replaceEncryptionKey]],
+        content: "",
+      }),
+    );
+    await assert.rejects(bot.start(migration), /Relay unavailable/);
+    assert.equal(inboxes, 0);
+    const pending = bot.encryptionKeys().pending;
+    assert.ok(pending);
+    await bot.start(migration);
+    assert.deepEqual(attempts, [pending.eventId, pending.eventId]);
+    assert.equal(bot.encryptionKeys().pending, undefined);
+    assert.equal(inboxes, 1);
+    await bot.stop();
+    await assert.rejects(
+      bot.start(migration),
+      /replaceEncryptionKey must match/,
+    );
+  } finally {
+    await bot.close();
+    wire.close();
+    await signer.close();
   }
 });

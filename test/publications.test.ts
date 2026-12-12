@@ -597,7 +597,6 @@ test("configured profile updates only selected fields and preserves tags from a 
       lud16: "bot@example.invalid",
     });
     assert.equal(previous.events.has(event.id), false);
-    await bot.announce();
     await bot.stop();
     await bot.start();
     assert.deepEqual(
@@ -659,13 +658,15 @@ test("profile initialization waits for a successful lookup and omission leaves t
     );
     assert.deepEqual(profiles(), []);
     profileFailure = false;
-    await bot.announce();
+    await bot.stop();
+    await bot.start();
     assert.equal(profiles().length, 1);
     assert.deepEqual(JSON.parse(profiles()[0].event.content), {
       about: "Public bio",
     });
     assert.deepEqual(profiles()[0].event.tags, []);
-    await bot.announce();
+    await bot.stop();
+    await bot.start();
     assert.equal(profiles().length, 1);
   } finally {
     await bot.close();

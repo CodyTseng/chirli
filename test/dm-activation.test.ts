@@ -122,9 +122,6 @@ test("first activation ignores older DMs but admits new initial and live copies 
   ];
   let bot = build();
   try {
-    now = activation - 100000;
-    await bot.announce();
-    now = activation;
     await bot.start();
     await bot.idle();
     assert.deepEqual(calls, [

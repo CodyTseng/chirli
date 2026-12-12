@@ -50,21 +50,21 @@ An envelope addressed only to an evicted key can no longer be decrypted. Local t
 
 ## Explicit migration and upgrade
 
-When using a different mode with the same account, close the old Bot and keep its database and storage key. If the account already advertises a different key, acknowledge the exact locally held key in `announce()` before starting.
+When using a different mode with the same account, close the old Bot and keep its database and storage key. If the account already advertises a different key, acknowledge the exact locally held key once in `start({ replaceEncryptionKey })`. On subsequent starts, use `start()`.
 
 ```ts
 const split = new Bot({ mode: "nip4e", signer, database, storageKey, relays });
-await split.announce({ replaceEncryptionKey: await signer.getPublicKey() });
-await split.start();
+await split.start({ replaceEncryptionKey: await signer.getPublicKey() });
 const previousSplitKey = split.encryptionKeys().currentPublicKey;
 await split.close();
 
 const standard = new Bot({ signer, database, storageKey, relays });
-await standard.announce({ replaceEncryptionKey: previousSplitKey });
-await standard.start();
+await standard.start({ replaceEncryptionKey: previousSplitKey });
 ```
 
-A replacement must match the latest verified declaration and a locally available decryption key. Conflicts raise `Nip4eCompatibilityError`. Finish pending key publication in its original mode before switching. History, inbox, outbox and sessions remain mode-scoped even though the keyring is shared.
+If publication fails while the migration is pending, retry the same `start({ replaceEncryptionKey })` call. Chirli resumes the saved signed declaration. Once the migration completes, omit the old key on future starts.
+
+An incorrect confirmation or a key unavailable locally raises `Error`. A conflicting declaration without an authorized replacement raises `Nip4eCompatibilityError`. Finish pending key publication in its original mode before switching. History, inbox, outbox and sessions remain mode-scoped even though the keyring is shared.
 
 ## Automatic same-identity key synchronization
 

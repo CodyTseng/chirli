@@ -95,11 +95,12 @@ import { discoverCommandCatalog } from "./command-discovery.js";
 import { CommandCatalog, type CommandSyncResult } from "./commands.js";
 import type { MessageState } from "./storage.js";
 import type { MessageStorage } from "./message-storage.js";
-import {
-  EncryptionKeys,
-  type AnnounceOptions,
-  type KeyRotationOptions,
-} from "./keys.js";
+import { EncryptionKeys, type KeyRotationOptions } from "./keys.js";
+
+export interface StartOptions {
+  /** Confirm the previously advertised public key for a one-time mode migration. */
+  replaceEncryptionKey?: string;
+}
 
 export function rejectRemovedIntakeOptions(options: object): void {
   if (
@@ -642,14 +643,16 @@ export class Client {
     }
   }
 
-  start(publishMetadata = false): Promise<void> {
+  start(publishMetadata = false, replaceEncryptionKey?: string): Promise<void> {
     try {
       this.assertOpen();
     } catch (error) {
       return Promise.reject(error);
     }
     if (this.stopping) {
-      return this.stopping.then(() => this.start(publishMetadata));
+      return this.stopping.then(() =>
+        this.start(publishMetadata, replaceEncryptionKey),
+      );
     }
     if (this.starting) {
       return this.starting;
@@ -659,7 +662,11 @@ export class Client {
     }
     this.running = true;
     const generation = ++this.generation;
-    const task = this.startUp(generation, publishMetadata).finally(() => {
+    const task = this.startUp(
+      generation,
+      publishMetadata,
+      replaceEncryptionKey,
+    ).finally(() => {
       if (this.starting === task) {
         this.starting = undefined;
       }
@@ -668,7 +675,11 @@ export class Client {
     return task;
   }
 
-  private async startUp(generation: number, publishMetadata: boolean) {
+  private async startUp(
+    generation: number,
+    publishMetadata: boolean,
+    replaceEncryptionKey?: string,
+  ) {
     const current = () =>
       this.running && this.generation === generation && !this.closing;
     try {
@@ -686,7 +697,7 @@ export class Client {
         return;
       }
       // Complete publication before starting business subscriptions.
-      if (publishMetadata) await this.publishKeyMetadata();
+      if (publishMetadata) await this.keys.announce(replaceEncryptionKey);
       else await this.protocol.prepare();
       if (!current()) return;
 
@@ -1426,7 +1437,7 @@ export class Client {
     return task;
   }
 
-  announce(options: AnnounceOptions = {}): Promise<void> {
+  announce(options: StartOptions = {}): Promise<void> {
     this.assertOpen();
     if (this.starting) return this.starting.then(() => this.announce(options));
     if (this.announcing) {
@@ -1440,7 +1451,7 @@ export class Client {
       if (!active()) return;
       this.keySync?.start();
       await this.metadata.start();
-      await this.publishKeyMetadata(options);
+      await this.keys.announce(options.replaceEncryptionKey);
       if (this.managesCommandCatalog) await this.syncCommands();
       if (!active()) return;
       await this.publishProfile(active);
@@ -1452,10 +1463,6 @@ export class Client {
     });
     this.announcing = task;
     return task;
-  }
-
-  private async publishKeyMetadata(options?: AnnounceOptions) {
-    await this.keys.announce(options);
   }
 
   private async publishProfile(active: () => boolean) {

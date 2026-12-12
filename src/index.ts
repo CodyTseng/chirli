@@ -16,6 +16,7 @@ export type {
   IntakeMetadata,
   SendOptions,
   SendResult,
+  StartOptions,
 } from "./client.js";
 export {
   Bot,
@@ -96,7 +97,6 @@ export {
 } from "./nipcd.js";
 export type {
   KeyRotationOptions,
-  AnnounceOptions,
   EncryptionKeyStatus,
 } from "./keys.js";
 export type { MessageState } from "./storage.js";
