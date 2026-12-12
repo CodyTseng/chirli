@@ -154,7 +154,7 @@ test("public replies merge p/P recipients' read relays with write and source rel
       ["r", write, "read"],
     ]),
     announce(other, [
-      ["r", shared + "/", "read"],
+      ["r", `${shared}/`, "read"],
       ["r", source, "read"],
       ["r", parentRead, "read"],
       ["r", "ws://write-only.invalid", "write"],

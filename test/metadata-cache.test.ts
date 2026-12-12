@@ -83,7 +83,7 @@ test("peer refresh limits the latest signed write relays and sends to the separa
       ["r", peerRead, "read"],
       ["r", "https://not-websocket.invalid", "write"],
       ["r", peerWrite, "write"],
-      ["r", peerWrite + "/"],
+      ["r", `${peerWrite}/`],
       ["r", "ws://unknown-marker.invalid", "other"],
       ...firstWrites.slice(1).map((relay) => ["r", relay, "write"]),
       ["r", peerBoth],
