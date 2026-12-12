@@ -6,7 +6,6 @@ import {
   Bot,
   InvalidArgsError,
   allowlist,
-  requestTiming,
   nsecSigner,
   generateSecretKey,
   encodeCommandDefinition,
@@ -16,6 +15,7 @@ import {
   type Middleware,
 } from "../src/index.js";
 import { localNip17Identity } from "../src/protocol.js";
+import { relayFrames } from "./relay-frames.js";
 import { MemoryRelay } from "../examples/_support.js";
 import { commentReply } from "../src/public-thread.js";
 const urls = ["ws://zod-memory.invalid"];
@@ -25,17 +25,23 @@ function fixture(
   sessionStore?: SessionStore<Record<string, unknown>>,
 ) {
   const network = new MemoryRelay(),
+    frames = relayFrames(network.transport()),
+    signer = nsecSigner(generateSecretKey()),
     user = new Bot({
       signer: nsecSigner(generateSecretKey()),
       transport: network.transport(),
+      dm: true,
+      dmRelays: urls,
       relays: urls,
       database: ":memory:",
     }),
     bot = new Bot({
       mode,
       sessionStore,
-      signer: nsecSigner(generateSecretKey()),
-      transport: network.transport(),
+      signer,
+      transport: frames.transport,
+      dm: true,
+      dmRelays: urls,
       relays: urls,
       database: ":memory:",
       readRelays: urls,
@@ -45,7 +51,16 @@ function fixture(
     bot,
     user,
     network,
+    deliver: frames.deliver,
     async start() {
+      const pubkey = await signer.getPublicKey();
+      bot.subscribe({
+        relays: urls,
+        filters: [
+          { kinds: [1, 1111], "#p": [pubkey] },
+          { kinds: [1111], "#P": [pubkey] },
+        ],
+      });
       await user.start();
       await bot.start();
     },
@@ -367,32 +382,17 @@ for (const mode of ["nip17", "nip4e"] as const)
           `/need@${npubEncode(other.pubkey)}`,
           "text /need",
         ])
-          assert.equal(
-            await f.bot.receive(await make(text), "live", { relay: urls[0] }),
-            false,
-          );
+          f.deliver(urls[0], await make(text));
         const target = `@nostr:${npubEncode(f.bot.pubkey)}`;
-        const old = await make(`/need${target}`);
-        assert.equal(
-          await f.bot.receive(old, "history", { relay: urls[0] }),
-          true,
-        );
-        assert.equal(
-          await f.bot.receive(old, "live", { relay: urls[0] }),
-          false,
-        );
+        const old = await make(`/need${target}`, [["p", f.bot.pubkey]]);
+        f.deliver(urls[0], old, "history");
+        assert.equal(await f.bot.dispatch(old), "duplicate");
         assert.equal(errors, 0);
         for (const content of [`/need${target} invalid`, `/need${target} 0`]) {
           const event = await make(content);
-          assert.equal(
-            await f.bot.receive(event, "live", { relay: urls[0] }),
-            true,
-          );
+          assert.equal(await f.bot.dispatch(event), "queued");
           await f.bot.idle();
-          assert.equal(
-            await f.bot.receive(event, "live", { relay: urls[0] }),
-            false,
-          );
+          assert.equal(await f.bot.dispatch(event), "duplicate");
         }
         assert.equal(errors, 2);
         assert.equal(pre, 2);
@@ -453,7 +453,7 @@ test("args-dependent authorization never grants malformed-input error response a
         tags: [],
         content: `/secret@${npubEncode(f.bot.pubkey)}${suffix}`,
       });
-      await f.bot.receive(event, "live", { relay: urls[0] });
+      await f.bot.dispatch(event);
       await f.bot.idle();
     }
     assert.equal(caught, 0);
@@ -568,7 +568,7 @@ test("entry allowlist denial precedes argument validation and every error-respon
         tags: [],
         content: `/need@${npubEncode(f.bot.pubkey)} 0`,
       });
-    assert.equal(await f.bot.receive(event, "live", { relay: urls[0] }), true);
+    assert.equal(await f.bot.dispatch(event), "queued");
     await f.bot.idle();
     assert.deepEqual([validation, middleware, errors], [0, 0, 0]);
     assert.equal(f.bot.dmHistory(f.user.pubkey).messages.length, 0);
@@ -595,14 +595,6 @@ for (const mode of ["nip17", "nip4e"] as const)
           saves++;
         },
       });
-      const metrics: { outcome: string; durationMs: number }[] = [];
-      f.bot.use(
-        requestTiming({
-          onTiming: (metric) => {
-            metrics.push(metric);
-          },
-        }),
-      );
       f.bot.use(async (ctx, next) => {
         ctx.session.setItem("staged", 1);
         try {
@@ -663,10 +655,7 @@ for (const mode of ["nip17", "nip4e"] as const)
                 ),
           );
           id = event.id;
-          assert.equal(
-            await f.bot.receive(event, "live", { relay: urls[0] }),
-            true,
-          );
+          assert.equal(await f.bot.dispatch(event), "queued");
           await f.bot.idle();
         }
         await new Promise((resolve) => setImmediate(resolve));
@@ -683,11 +672,6 @@ for (const mode of ["nip17", "nip4e"] as const)
           [1, 0, 0, 0, 0, 1, 0],
         );
         assert.deepEqual(operations, [original]);
-        assert.deepEqual(
-          metrics.map((metric) => metric.outcome),
-          ["failure"],
-        );
-        assert.deepEqual(Object.keys(metrics[0]), ["durationMs", "outcome"]);
         if (kind === 14) assert.equal(f.bot.getMessageState(id), "failed");
         await f.bot.stop();
         await f.bot.start();
@@ -705,10 +689,6 @@ for (const mode of ["nip17", "nip4e"] as const)
           [1, 0, 0, 0, 0, 1, 0],
         );
         assert.deepEqual(operations, [original]);
-        assert.deepEqual(
-          metrics.map((metric) => metric.outcome),
-          ["failure"],
-        );
       } finally {
         await f.close();
       }
@@ -795,7 +775,7 @@ for (const mode of ["nip17", "nip4e"] as const)
                   text,
                 ),
           );
-          await f.bot.receive(event, "live", { relay: urls[0] });
+          await f.bot.dispatch(event);
           await f.bot.idle();
         }
         assert.equal(handlers, 1);
@@ -895,10 +875,6 @@ test("deferred validator failures retain processing semantics without registerin
     assert.equal(f.bot.getMessageState(result.id), "failed");
     assert.equal(caught, 0);
     assert.deepEqual(operations, [original]);
-    assert.equal(
-      "markDeferredRequestFailure" in (await import("../src/index.js")),
-      false,
-    );
   } finally {
     await f.close();
   }

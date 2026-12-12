@@ -54,17 +54,19 @@ export const inputOf = (event: Event | Rumor): Input => ({
   text: event.kind === 15 ? "" : event.content,
   event: structuredClone(event),
 });
-export function publicEvent(input: Event): Event | undefined {
+export function signedEvent(input: Event): Event | undefined {
   try {
     const event: Event = structuredClone(input);
-    return ![13, 14, 15, 1059].includes(event.kind) &&
-      validTimestamp(event.created_at) &&
-      verifyEvent(event)
+    return validTimestamp(event.created_at) && verifyEvent(event)
       ? event
       : undefined;
   } catch {
     return;
   }
+}
+export function publicEvent(input: Event): Event | undefined {
+  const event = signedEvent(input);
+  return event && ![13, 14, 15, 1059].includes(event.kind) ? event : undefined;
 }
 const coordinate = (value: string) => {
   const match = /^(\d+):([0-9a-f]{64}):([\s\S]*)$/.exec(value);

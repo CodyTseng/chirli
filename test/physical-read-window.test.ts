@@ -11,6 +11,7 @@ import {
   subscribeInbox,
   localReadBoundary,
 } from "../src/relay.js";
+import { testPublicSubscription } from "./public-inbox-fixture.js";
 import { PublicInbox } from "../src/public-inbox.js";
 import { InboxSubscription } from "../src/inbox.js";
 import { CommandCatalog } from "../src/commands.js";
@@ -191,30 +192,26 @@ test("an OPEN socket does not make a failed inbox REQ usable; explicit same-kind
       ),
     );
   };
-  const definition = {
-    id: "ping",
-    command: "ping",
-    title: "Ping",
-    description: "Ping",
-    scopes: ["kind:1"],
-  };
   const inbox = new PublicInbox(
     identity,
     claimStore(),
     transport,
     { relays: [fixture.url] },
     [fixture.url],
-    false,
-    () => [definition],
     async () => {
       calls++;
     },
     () => {},
   );
+  const open = () =>
+    testPublicSubscription(inbox, transport, [fixture.url], false);
+  let subscription = open();
   try {
-    await assert.rejects(inbox.start([1]));
+    await assert.rejects(subscription.ready);
+    subscription.close();
     assert.equal(physicalConnectionState(transport, fixture.url), true);
-    await inbox.start([1]);
+    subscription = open();
+    await subscription.ready;
     assert.equal(requests, 2);
     assert.equal(fixture.connections, 1);
     fixture.push(
@@ -228,7 +225,7 @@ test("an OPEN socket does not make a failed inbox REQ usable; explicit same-kind
     await until(() => calls === 1);
     await inbox.idle();
   } finally {
-    inbox.stop();
+    subscription.close();
     transport.close();
     await fixture.close();
   }
@@ -241,30 +238,21 @@ test("local inbox window settles once, while verified public timestamps gate lat
     author = localNip17Identity();
   let calls = 0,
     boundary: number | undefined;
-  const definition = {
-      id: "ping",
-      command: "ping",
-      title: "Ping",
-      description: "Ping",
-      scopes: ["kind:1"],
+  const inbox = new PublicInbox(
+    identity,
+    claimStore(),
+    transport,
+    { relays: [fixture.url] },
+    [fixture.url],
+    async () => {
+      calls++;
     },
-    inbox = new PublicInbox(
-      identity,
-      claimStore(),
-      transport,
-      { relays: [fixture.url] },
-      [fixture.url],
-      false,
-      () => [definition],
-      async () => {
-        calls++;
-      },
-      () => {},
-    );
-  const receive = inbox.receive.bind(inbox);
-  inbox.receive = (event, ...args) => {
-    boundary = localReadBoundary(event);
-    return receive(event, ...args);
+    () => {},
+  );
+  const admit = inbox.admit.bind(inbox);
+  inbox.admit = (event, source, relay, value) => {
+    boundary = value;
+    return admit(event, source, relay, value);
   };
   const make = (created_at: number, nonce: string) =>
     author.sign({
@@ -273,9 +261,15 @@ test("local inbox window settles once, while verified public timestamps gate lat
       tags: [["nonce", nonce]],
       content: `/ping@${npubEncode(identity.pubkey)}`,
     });
+  const subscription = testPublicSubscription(
+    inbox,
+    transport,
+    [fixture.url],
+    false,
+  );
   try {
     let completed = 0;
-    await inbox.start([1]).then(() => {
+    await subscription.ready.then(() => {
       completed++;
     });
     assert.equal(physicalConnectionState(transport, fixture.url), true);
@@ -305,7 +299,7 @@ test("local inbox window settles once, while verified public timestamps gate lat
       "no EOSE is sent to the relay",
     );
   } finally {
-    inbox.stop();
+    subscription.close();
     transport.close();
     await fixture.close();
   }

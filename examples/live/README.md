@@ -1,6 +1,6 @@
 # Bots you can run and leave online
 
-These programs handle DMs and keep listening until Ctrl+C/SIGTERM. Their shared middleware ignores public events received on read relays. No environment variables are required for a new bot:
+These programs handle DMs and keep listening until Ctrl+C/SIGTERM. They enable the private inbox with the relay list configured in the environment, inherited from the account announcement, or supplied by the runner defaults. No environment variables are required for a new bot:
 
 ```sh
 npm ci --ignore-scripts
@@ -119,7 +119,7 @@ If startup exits, diagnostics use its failing phase, such as `[error][startup]`,
 
 ## Separate relay roles
 
-Optional `CHIRLI_DM_RELAYS`, `CHIRLI_READ_RELAYS`, `CHIRLI_WRITE_RELAYS`, `CHIRLI_DISCOVERY_RELAYS` override each role independently (comma-separated URLs). `CHIRLI_RELAYS` is a common-list shorthand for omitted roles. Omitted DM/read/write settings first use the account’s verified relay announcements. If none apply, DM uses the three defaults above, and read/write use the same defaults as discovery. Default discovery uses `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://relay.ditto.pub/` and `wss://offchain.pub/`, matching PsstPsst's read/write fallback. An explicit empty read or discovery list disables that role. DM and write lists must be nonempty.
+Optional `CHIRLI_DM_RELAYS`, `CHIRLI_READ_RELAYS`, `CHIRLI_WRITE_RELAYS`, `CHIRLI_DISCOVERY_RELAYS` override each role independently (comma-separated URLs). `CHIRLI_RELAYS` is a common-list shorthand for omitted roles. Omitted DM, read, and write settings first use the account’s verified relay announcements. The three defaults above are the DM fallback. The read and write fallback uses the same list as discovery. Default discovery uses `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://relay.ditto.pub/` and `wss://offchain.pub/`, matching PsstPsst's read/write fallback. An explicit empty read or discovery list disables that role. DM and write lists must be nonempty.
 
 `bot:init` accepts `--dm-relays`, `--read-relays`, `--write-relays`, and `--discovery-relays` (or common `--relays`). It saves the supplied relay options without contacting any relays. Pass `--discovery-relays ""` to disable the extra announcements. Public command declarations include their full metadata/scopes. All Bot command definitions are public. Put unadvertised application behavior in ordinary middleware or Bot.handle instead of registering a command. Publication can partially succeed; it is not atomic or proof of indexing/delivery. See [relay roles and retry](../../docs/RELAYS.md).
 

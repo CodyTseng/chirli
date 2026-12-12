@@ -9,10 +9,9 @@ import {
 import { localNip17Identity } from "../src/protocol.js";
 import { MemoryRelay } from "../examples/_support.js";
 import { npubEncode } from "nostr-tools/nip19";
-import { commentReply } from "../src/public-thread.js";
 const urls = ["ws://revision-memory.invalid"];
 for (const initial of [false, true])
-  test(`merged command synchronization includes registrations during public command EOSE (${initial ? "existing DM command" : "empty catalog"})`, async () => {
+  test(`merged command synchronization includes registrations during the command catalog query (${initial ? "existing DM command" : "empty catalog"})`, async () => {
     const network = new MemoryRelay(),
       wire = network.transport(),
       filters: number[][] = [];
@@ -28,18 +27,18 @@ for (const initial of [false, true])
       });
     const transport: Transport = {
       ...wire,
+      async query(relays, filter) {
+        if (block && filter.kinds?.includes(31992)) {
+          block = false;
+          entered();
+          await gate;
+        }
+        return wire.query(relays, filter);
+      },
       subscribe: (relays, filter, receive, disconnect) => {
         const sub = wire.subscribe(relays, filter, receive, disconnect);
         if (filter.kinds?.some((kind) => [1, 1111].includes(kind))) {
           filters.push([...filter.kinds]);
-          if (block) {
-            block = false;
-            entered();
-            return {
-              close: () => sub.close(),
-              ready: gate.then(() => sub.ready),
-            };
-          }
         }
         return sub;
       },
@@ -47,6 +46,9 @@ for (const initial of [false, true])
     const bot = new Bot({
       signer: nsecSigner(generateSecretKey()),
       database: ":memory:",
+      subscriptions: [
+        { relays: urls, filters: [{ kinds: [1, 1111] }, { kinds: [1111] }] },
+      ],
       relays: urls,
       transport,
       readRelays: urls,
@@ -90,36 +92,27 @@ for (const initial of [false, true])
         catalog.commands.map((item) => item.definition.command).sort(),
         initial ? ["first", "initial", "second"] : ["first", "second"],
       );
-      const lastFilter = filters.at(-1);
-      assert.ok(lastFilter);
-      assert.deepEqual(
-        lastFilter.sort((a, b) => a - b),
-        [1, 1111],
-      );
-      const author = localNip17Identity(),
-        root = await author.sign({
-          kind: 1,
-          created_at: 1,
-          tags: [],
-          content: "root",
-        }),
-        content = `/second@${npubEncode(bot.pubkey)}`;
-      const event = await author.sign(
-        secondKind === 1
-          ? { kind: 1, created_at: 2, tags: [], content }
-          : commentReply(
-              root,
-              { id: root.id, kind: "1", author: root.pubkey },
-              content,
-            ),
-      );
+      assert.deepEqual(filters, [[1, 1111], [1111]]);
+      const author = localNip17Identity();
+      const event = await author.sign({
+        kind: secondKind,
+        created_at: 2,
+        tags:
+          secondKind === 1
+            ? [["p", bot.pubkey]]
+            : [
+                ["E", "e".repeat(64), "", author.pubkey],
+                ["K", "1"],
+                ["P", author.pubkey],
+                ["e", "e".repeat(64), "", author.pubkey],
+                ["k", "1"],
+                ["p", bot.pubkey],
+              ],
+        content: `/second@${npubEncode(bot.pubkey)}`,
+      });
       await wire.publish(urls, event);
       await bot.idle();
-      assert.equal(
-        calls,
-        1,
-        "latest kind is actually subscribed without another synchronization",
-      );
+      assert.equal(calls, 1);
     } finally {
       release();
       await bot.close();
@@ -127,12 +120,13 @@ for (const initial of [false, true])
     }
   });
 
-test("stop cancels the coalesced EOSE synchronization without reopening subscriptions", async () => {
+test("stop cancels the coalesced catalog synchronization without reopening subscriptions", async () => {
   const network = new MemoryRelay(),
     wire = network.transport();
   let entered!: () => void,
     release!: () => void,
-    publicSubscriptions = 0;
+    publicSubscriptions = 0,
+    block = false;
   const waiting = new Promise<void>((resolve) => {
       entered = resolve;
     }),
@@ -141,32 +135,41 @@ test("stop cancels the coalesced EOSE synchronization without reopening subscrip
     });
   const transport: Transport = {
     ...wire,
-    subscribe: (relays, filter, receive, disconnect) => {
-      const sub = wire.subscribe(relays, filter, receive, disconnect);
-      if (filter.kinds?.includes(1) && !filter["#p"]) {
-        publicSubscriptions++;
+    async query(relays, filter) {
+      if (block && filter.kinds?.includes(31992)) {
+        block = false;
         entered();
-        return { close: () => sub.close(), ready: gate.then(() => sub.ready) };
+        await gate;
       }
-      return sub;
+      return wire.query(relays, filter);
+    },
+    subscribe(relays, filter, receive, disconnect) {
+      if (filter.kinds?.includes(1)) publicSubscriptions++;
+      return wire.subscribe(relays, filter, receive, disconnect);
     },
   };
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
+    subscriptions: [
+      { relays: urls, filters: [{ kinds: [1, 1111] }, { kinds: [1111] }] },
+    ],
     relays: urls,
     transport,
     readRelays: urls,
   });
   try {
     await bot.start();
+    block = true;
     bot.command({ command: "first", scopes: ["kind:1"] }, () => {});
     const sync = bot.syncCommands(),
       rejected = assert.rejects(sync, /synchronization canceled/);
     await waiting;
     bot.command({ command: "second", scopes: ["kind:1111"] }, () => {});
-    await bot.stop();
+    const stop = bot.stop();
+    release();
     await rejected;
+    await stop;
     assert.equal(publicSubscriptions, 1);
   } finally {
     release();

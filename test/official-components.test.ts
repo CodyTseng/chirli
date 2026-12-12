@@ -4,11 +4,9 @@ import assert from "node:assert/strict";
 import {
   Bot,
   allowlist,
-  requestTiming,
   nsecSigner,
   generateSecretKey,
   type Context,
-  type RequestTiming,
   type Transport,
 } from "../src/index.js";
 import { Client } from "./client.js";
@@ -131,93 +129,30 @@ test("middleware sees both live and recovered verified DM Context; own copies by
     await client.close();
   }
 });
-test("requestTiming reports exact processing-chain duration and no context or error fields", async (ctx) => {
-  let now = 10;
-  ctx.mock.method(performance, "now", () => now);
-  const metrics: Readonly<RequestTiming>[] = [];
-  const middleware = requestTiming({
-    onTiming: (metric) => {
-      metrics.push(metric);
-    },
-  });
-  const context = new Proxy(
-    {},
-    {
-      get() {
-        assert.fail("Timing middleware must never inspect context");
-      },
-    },
-  );
-  await middleware(context, async () => {
-    now += 25;
-  });
-  assert.deepEqual(metrics[0], { durationMs: 25, outcome: "success" });
-  assert.ok(Object.isFrozen(metrics[0]));
-  const original = new Error("PRIVATE RAW ERROR");
-  await assert.rejects(
-    middleware(context, async () => {
-      now += 12;
-      throw original;
-    }),
-    (error) => error === original,
-  );
-  assert.deepEqual(metrics[1], { durationMs: 12, outcome: "failure" });
-  assert.deepEqual(Object.keys(metrics[1]), ["durationMs", "outcome"]);
-  assert.ok(!JSON.stringify(metrics).includes("PRIVATE"));
-});
-test("timing observers cannot delay success or swallow original errors", {
-  timeout: 1000,
-}, async () => {
-  const original = new Error("original");
-  for (const observer of [
-    () => {
-      throw new Error("observer");
-    },
-    async () => {
-      throw new Error("observer");
-    },
-    () => new Promise<void>(() => {}),
-  ]) {
-    const middleware = requestTiming({ onTiming: observer });
-    await middleware(undefined, async () => {});
-    await assert.rejects(
-      middleware(undefined, async () => {
-        throw original;
-      }),
-      (error) => error === original,
-    );
-  }
-  assert.throws(() => requestTiming(undefined as never), /onTiming/);
-});
-test("optional components work with public Bot.use and automatic command declarations, retaining handler failure state", async () => {
+test("allowlist works with public Bot.use and automatic command declarations, retaining handler failure state", async () => {
   const network = new MemoryRelay(),
     peerSigner = nsecSigner(generateSecretKey()),
     peerIdentity = await peerSigner.getPublicKey(),
-    metrics: Readonly<RequestTiming>[] = [],
     errors: unknown[] = [];
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     transport: network.transport(),
+    dm: true,
+    dmRelays: urls,
     relays: urls,
     database: ":memory:",
   });
   const peer = new Bot({
     signer: peerSigner,
     transport: network.transport(),
+    dm: true,
+    dmRelays: urls,
     relays: urls,
     database: ":memory:",
   });
   let reply = "";
   const original = new Error("PRIVATE HANDLER ERROR");
   bot.use(allowlist([peerIdentity]));
-  bot.use(
-    requestTiming({
-      onTiming: (metric) => {
-        metrics.push(metric);
-        if (metric.outcome === "failure") throw new Error("observer failure");
-      },
-    }),
-  );
   bot.command(
     {
       command: "ping",
@@ -264,10 +199,6 @@ test("optional components work with public Bot.use and automatic command declara
     await bot.idle();
     assert.equal(bot.getMessageState(failure.id), "failed");
     assert.deepEqual(errors, [original]);
-    assert.deepEqual(
-      metrics.map((metric) => metric.outcome),
-      ["success", "failure"],
-    );
     const publicCommands = await peer.discoverCommands({
       authors: [bot.pubkey],
       relays: urls,
@@ -278,10 +209,6 @@ test("optional components work with public Bot.use and automatic command declara
         .sort(),
       ["fail", "ping"],
     );
-    for (const metric of metrics) {
-      assert.deepEqual(Object.keys(metric), ["durationMs", "outcome"]);
-      assert.ok(metric.durationMs >= 0);
-    }
   } finally {
     await bot.close();
     await peer.close();
@@ -343,6 +270,8 @@ test("Bot middleware composes in Koa onion order and can short-circuit or catch 
   const bot = new Bot({
     signer,
     transport: network.transport(),
+    dm: true,
+    dmRelays: urls,
     relays: urls,
     database: ":memory:",
   });
@@ -406,7 +335,7 @@ test("Bot middleware composes in Koa onion order and can short-circuit or catch 
       ],
     ] as const) {
       calls.length = 0;
-      await bot.receive(
+      await bot.dispatch(
         await wrap(
           rumor(peer.pubkey, bot.pubkey, text),
           peer,
@@ -414,7 +343,6 @@ test("Bot middleware composes in Koa onion order and can short-circuit or catch 
           bot.pubkey,
           standardEnvelope,
         ),
-        "live",
       );
       await bot.idle();
       assert.deepEqual(calls, expected);

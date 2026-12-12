@@ -62,6 +62,8 @@ test("first activation ignores older DMs but admits new initial and live copies 
   const build = () => {
     const bot = new Bot({
       signer,
+      dm: true,
+      dmRelays: [relay],
       relays: [relay],
       transport: wire,
       database: join(temp, "state.sqlite"),
@@ -130,8 +132,10 @@ test("first activation ignores older DMs but admits new initial and live copies 
       "failed command",
     ]);
     assert.deepEqual(middleware, calls);
-    for (const event of [oldWrap, ownWrap, boundaryWrap, await gift(failed)])
-      assert.equal(await bot.receive(event, "live"), false);
+    for (const event of [oldWrap, ownWrap])
+      assert.equal(await bot.dispatch(event), "ignored");
+    for (const event of [boundaryWrap, await gift(failed)])
+      assert.equal(await bot.dispatch(event), "duplicate");
     assert.equal(bot.getMessage(old.id), undefined);
     assert.equal(bot.getMessage(oldOwn.id), undefined);
     assert.equal(bot.getMessageState(failed.id), "failed");
@@ -153,7 +157,7 @@ test("first activation ignores older DMs but admits new initial and live copies 
       "missed while disconnected",
     ]);
     assert.deepEqual(middleware, calls);
-    assert.equal(await bot.receive(await gift(disconnected), "live"), false);
+    assert.equal(await bot.dispatch(await gift(disconnected)), "duplicate");
     assert.equal(
       bot.getMessage(disconnected.id)?.source,
       "history",

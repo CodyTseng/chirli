@@ -1,12 +1,14 @@
 # Reconnect and history recovery
 
-The Bot manages one inbox subscription per DM relay. Each reconnects independently and can scan for missed DMs and outgoing self copies. Eligible incoming DMs recovered from a relay use the same middleware and handlers as live delivery, without retrying a previously claimed input.
+With `dm: true`, the Bot manages one inbox subscription per configured DM relay. Each reconnects independently and can scan for missed DMs and outgoing self copies. Eligible incoming DMs recovered from a relay use the same middleware and handlers as live delivery, without retrying a previously claimed input.
 
 ## Defaults and configuration
 
 ```ts
 const bot = new Bot({
   signer,
+  dm: true,
+  dmRelays: ["wss://inbox.example"],
   reconnect: { maxDelayMs: 60_000, jitter: 0.2, stableResetMs: 30_000 },
   recovery: { pageSize: 500, maxPages: 20, overlapSeconds: 176_400 },
 });

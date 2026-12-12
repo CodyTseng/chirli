@@ -20,10 +20,10 @@ import {
   standardEnvelope,
   wrap,
 } from "../src/protocol.js";
+import { relayFrames } from "./relay-frames.js";
 import { commentReply } from "../src/public-thread.js";
 
-// All traffic is injected through Bot.receive. These addresses identify distinct
-// sources; the injected transport never opens a socket or reaches public relays.
+// Fixture addresses identify distinct sources without opening sockets.
 const relays = ["ws://127.0.0.1:8765", "ws://127.0.0.1:8766"];
 const transport: Transport = {
   query: async () => [],
@@ -59,11 +59,22 @@ async function fixture() {
   const database = join(directory, "account.sqlite");
   const signer = nsecSigner(generateSecretKey());
   const sender = localNip17Identity();
+  const frames = relayFrames(transport);
   return {
     database,
     sender,
+    deliver: frames.deliver,
     make: () =>
-      new Bot({ signer, database, relays, readRelays: relays, transport }),
+      new Bot({
+        signer,
+        database,
+        dm: true,
+        dmRelays: relays,
+        subscriptions: [{ relays: relays, filters: [{ kinds: [1, 1111] }] }],
+        relays,
+        readRelays: relays,
+        transport: frames.transport,
+      }),
     async dispose() {
       await signer.close();
       await rm(directory, { recursive: true, force: true });
@@ -93,7 +104,7 @@ async function publicInvocation(
   );
 }
 
-test("DM intake claims the canonical rumor once across concurrent wrappers and relay sources", async () => {
+test("DM intake claims the canonical rumor once across concurrent wrappers", async () => {
   const f = await fixture();
   const bot = f.make();
   const entered = deferred();
@@ -125,24 +136,16 @@ test("DM intake claims the canonical rumor once across concurrent wrappers and r
       ),
     );
     assert.notEqual(copies[0].id, copies[1].id);
-    assert.equal(
-      await bot.receive(
-        { ...structuredClone(copies[0]), sig: "0".repeat(128) },
-        "live",
-        { relay: relays[0] },
-      ),
-      false,
+    await assert.rejects(
+      bot.dispatch({ ...structuredClone(copies[0]), sig: "0".repeat(128) }),
+      /valid signed/,
     );
     assert.deepEqual(
       persistedIds(f.database),
       [],
       "an unauthenticated wrapper cannot claim an input",
     );
-    const delivery = Promise.all(
-      copies.map((event, index) =>
-        bot.receive(event, "live", { relay: relays[index] }),
-      ),
-    );
+    const delivery = Promise.all(copies.map((event) => bot.dispatch(event)));
     const deadline = AbortSignal.timeout(4000);
     await Promise.race([
       entered.promise,
@@ -165,7 +168,7 @@ test("DM intake claims the canonical rumor once across concurrent wrappers and r
       "nothing enters accepted history before middleware proceeds",
     );
     release.resolve();
-    assert.deepEqual((await delivery).sort(), [false, true]);
+    assert.deepEqual((await delivery).sort(), ["duplicate", "queued"]);
     await bot.idle();
     assert.equal(middlewareCalls, 1);
     assert.equal(handlerCalls, 1);
@@ -185,13 +188,9 @@ test("allowlist middleware consumes denied DM by ID without content, even after 
   const f = await fixture();
   let bot = f.make();
   let calls = 0;
-  let observed = 0;
   bot.use(allowlist([]));
   bot.handle(() => {
     calls++;
-  });
-  bot.observe(() => {
-    observed++;
   });
   try {
     await bot.start();
@@ -205,11 +204,11 @@ test("allowlist middleware consumes denied DM by ID without content, even after 
       bot.pubkey,
       standardEnvelope,
     );
-    assert.equal(await bot.receive(first, "live", { relay: relays[0] }), true);
+    assert.equal(await bot.dispatch(first), "queued");
     await bot.idle();
     assert.equal(bot.getMessage(input.id), undefined);
     assert.equal(bot.dmHistory(f.sender.pubkey).messages.length, 0);
-    assert.deepEqual([calls, observed], [0, 0]);
+    assert.equal(calls, 0);
     await bot.close();
     assert.equal(
       (await readFile(f.database)).includes(Buffer.from(secretText)),
@@ -230,10 +229,7 @@ test("allowlist middleware consumes denied DM by ID without content, even after 
       standardEnvelope,
     );
     assert.notEqual(replay.id, first.id);
-    assert.equal(
-      await bot.receive(replay, "live", { relay: relays[1] }),
-      false,
-    );
+    assert.equal(await bot.dispatch(replay), "duplicate");
     await bot.idle();
     assert.equal(calls, 0);
     assert.equal(bot.dmHistory(f.sender.pubkey).messages.length, 0);
@@ -267,10 +263,7 @@ test("a throwing DM handler reports its failure once and is never dispatched aga
     const input = rumor(f.sender.pubkey, bot.pubkey, "throw only once");
     const delivery = () =>
       wrap(input, f.sender, bot.pubkey, bot.pubkey, standardEnvelope);
-    assert.equal(
-      await bot.receive(await delivery(), "live", { relay: relays[0] }),
-      true,
-    );
+    assert.equal(await bot.dispatch(await delivery()), "queued");
     await bot.idle();
     assert.deepEqual(errors, [failure]);
     await bot.close();
@@ -279,10 +272,7 @@ test("a throwing DM handler reports its failure once and is never dispatched aga
       calls++;
     });
     await bot.start();
-    assert.equal(
-      await bot.receive(await delivery(), "live", { relay: relays[1] }),
-      false,
-    );
+    assert.equal(await bot.dispatch(await delivery()), "duplicate");
     await bot.idle();
     assert.equal(calls, 1);
   } finally {
@@ -318,11 +308,9 @@ for (const kind of [1, 1111] as const) {
       await bot.start();
       const input = await publicInvocation(kind, f.sender, bot.pubkey);
       const delivery = await Promise.all(
-        relays.map((relay) =>
-          bot.receive(structuredClone(input), "live", { relay }),
-        ),
+        relays.map(() => bot.dispatch(structuredClone(input))),
       );
-      assert.deepEqual(delivery.sort(), [false, true]);
+      assert.deepEqual(delivery.sort(), ["duplicate", "queued"]);
       await bot.idle();
       assert.equal(originalContext?.input.id, input.id);
       assert.deepEqual(errors, [failure]);
@@ -332,10 +320,7 @@ for (const kind of [1, 1111] as const) {
         calls++;
       });
       await bot.start();
-      assert.equal(
-        await bot.receive(structuredClone(input), "live", { relay: relays[1] }),
-        false,
-      );
+      assert.equal(await bot.dispatch(structuredClone(input)), "duplicate");
       await bot.idle();
       assert.equal(calls, 1);
     } finally {
@@ -370,14 +355,9 @@ test("DM history after activation dispatches once, while public relay history re
       [note, structuredClone(note)],
     ];
     for (const [history, live] of inputs) {
-      assert.equal(
-        await bot.receive(history, "history", { relay: relays[0] }),
-        true,
-      );
-      assert.equal(
-        await bot.receive(live, "live", { relay: relays[1] }),
-        false,
-      );
+      f.deliver(relays[0], history, "history");
+      await bot.idle();
+      assert.equal(await bot.dispatch(live), "duplicate");
     }
     await bot.idle();
     assert.equal(calls, 1);

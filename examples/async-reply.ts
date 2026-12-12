@@ -15,13 +15,18 @@ const bot = new Bot({
   signer,
   database: ":memory:",
   relays,
+  dm: true,
+  dmRelays: relays,
   readRelays: relays,
+  subscriptions: [{ relays, filters: [{ kinds: [1, 1111] }] }],
   transport: network.transport(),
 });
 const user = new Bot({
   signer: userSigner,
   database: ":memory:",
   relays,
+  dm: true,
+  dmRelays: relays,
   transport: network.transport(),
 });
 let privateReply = "";
@@ -44,7 +49,7 @@ try {
   const root = await userSigner.signEvent({
     kind: 1,
     created_at: Math.floor(Date.now() / 1000),
-    tags: [],
+    tags: [["p", bot.pubkey]],
     content: text,
   });
   await wire.publish(relays, root);
@@ -58,7 +63,7 @@ try {
       ["P", author],
       ["e", root.id, "", author],
       ["k", "1"],
-      ["p", author],
+      ["p", bot.pubkey],
     ],
     content: text,
   });

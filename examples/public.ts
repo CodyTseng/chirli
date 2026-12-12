@@ -23,13 +23,18 @@ const bot = new Bot({
   signer,
   database: ":memory:",
   relays,
+  dm: true,
+  dmRelays: relays,
   transport,
   readRelays: relays,
 });
+bot.subscribe({ relays, filters: [{ kinds: [1, 1111] }] });
 const user = new Bot({
   signer: userSigner,
   database: ":memory:",
   relays,
+  dm: true,
+  dmRelays: relays,
   transport: network.transport(),
 });
 const scopes = ["kind:14", "kind:1", "kind:1111"] as const;

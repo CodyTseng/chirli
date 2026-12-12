@@ -10,7 +10,6 @@ import { npubEncode } from "nostr-tools/nip19";
 import {
   nsecSigner,
   generateSecretKey,
-  type Message,
   type Transport,
   type ProtocolMode,
   type SessionStore,
@@ -218,22 +217,13 @@ test("Bot detaches without stopping Client and injected transport remains applic
   }
 });
 
-test("receipt observers are isolated from a failed business attempt and cannot mutate processing input", async () => {
+test("failed business attempts report the original error and do not replay", async () => {
   const c = client(),
     peer = createIdentity();
-  let attempts = 0,
-    observations = 0;
+  let attempts = 0;
   const errors: unknown[] = [];
   c.onError((error) => {
     errors.push(error);
-  });
-  c.on("message", (message) => {
-    observations++;
-    (message as Message).text = "changed";
-    throw new Error("observer");
-  });
-  c.on("message", async () => {
-    throw new Error("async observer");
   });
   c.handle((message) => {
     assert.equal(message.text, "original");
@@ -244,14 +234,12 @@ test("receipt observers are isolated from a failed business attempt and cannot m
     const id = await deliver(c, peer, "original");
     await settle();
     assert.equal(c.getMessageState(id), "failed");
-    assert.equal(observations, 1);
     await c.stop();
     await c.start();
     await c.idle();
     assert.equal(c.getMessageState(id), "failed");
     assert.equal(attempts, 1);
-    assert.equal(observations, 1);
-    assert.equal(errors.length, 3);
+    assert.deepEqual(errors.map(String), ["Error: business"]);
   } finally {
     await c.close();
   }

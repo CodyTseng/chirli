@@ -443,6 +443,16 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
     database: ":memory:",
     transport,
     relays,
+    dm: true,
+    dmRelays: relays,
+    subscriptions: [
+      {
+        relays: [source],
+        filters: [
+          { kinds: [1, 1111], authors: [await peerSigner.getPublicKey()] },
+        ],
+      },
+    ],
     writeRelays: [write],
     readRelays: [source],
     blossomServers: [origin],
@@ -521,6 +531,7 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
       { id: root.id, kind: "1", author: root.pubkey },
       "/file",
     );
+    reply.tags.push(["p", bot.pubkey]);
     const targets = [
       await peerSigner.signEvent({
         kind: 1,
@@ -537,7 +548,7 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
       }),
     ];
     for (const target of targets) {
-      assert.equal(await bot.receive(target, "live", { relay: source }), true);
+      await peerWire.publish([source], target);
       await bot.idle();
       rejectPublic = true;
       const anchor = anchors.get(target.kind);

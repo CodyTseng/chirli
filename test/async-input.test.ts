@@ -36,6 +36,8 @@ test("delayed DM replies and anchored threads match context before and after sam
       signer: nsecSigner(secret),
       storageKey,
       database,
+      dm: true,
+      dmRelays: urls,
       relays: urls,
       transport: network.transport(),
     });
@@ -43,6 +45,8 @@ test("delayed DM replies and anchored threads match context before and after sam
   const user = new Bot({
       signer: nsecSigner(peerSecret),
       database: ":memory:",
+      dm: true,
+      dmRelays: urls,
       relays: urls,
       transport: network.transport(),
     }),
@@ -74,10 +78,8 @@ test("delayed DM replies and anchored threads match context before and after sam
     while (Date.now() <= now + 3)
       await new Promise((resolve) => setTimeout(resolve, 1));
     for (const event of events) {
-      await bot.receive(
+      await bot.dispatch(
         await wrap(event, peer, bot.pubkey, bot.pubkey, standardEnvelope),
-        "live",
-        { relay: urls[0] },
       );
       await bot.idle();
     }
@@ -161,6 +163,9 @@ for (const kind of [1, 1111])
       new Bot({
         signer: nsecSigner(secret),
         database,
+        dm: true,
+        dmRelays: urls,
+        subscriptions: [{ relays: [source], filters: [{ kinds: [1, 1111] }] }],
         relays: urls,
         writeRelays: [write],
         readRelays: [source],
@@ -188,22 +193,23 @@ for (const kind of [1, 1111])
         content: "root",
       });
       await network.transport().publish([source], root);
-      const target =
+      const content = `/ping@nostr:${npubEncode(bot.pubkey)}`;
+      const template =
         kind === 1
-          ? await author.sign({
+          ? {
               kind: 1,
               created_at: 2,
               tags: [["e", root.id, "", "root"]],
-              content: `/ping@nostr:${npubEncode(bot.pubkey)}`,
-            })
-          : await author.sign(
-              commentReply(
-                root,
-                { id: root.id, kind: "1", author: root.pubkey },
-                `/ping@${npubEncode(bot.pubkey)}`,
-              ),
+              content,
+            }
+          : commentReply(
+              root,
+              { id: root.id, kind: "1", author: root.pubkey },
+              content,
             );
-      assert.equal(await bot.receive(target, "live", { relay: source }), true);
+      template.tags.push(["p", bot.pubkey]);
+      const target = await author.sign(template);
+      await network.transport().publish([source], target);
       await bot.idle();
       const anchor = saved;
       assert.ok(anchor);
@@ -226,7 +232,7 @@ for (const kind of [1, 1111])
       register();
       await bot.start();
       const before = published.length;
-      assert.equal(await bot.receive(target, "live", { relay: source }), false);
+      assert.equal(await bot.dispatch(target), "duplicate");
       assert.deepEqual(
         await bot.thread(copy(anchor), { limit: 10 }),
         contextThread,
@@ -269,6 +275,9 @@ test("unsigned/altered DM input, wrong accounts, IDs, wrappers and invalid publi
       new Bot({
         signer: nsecSigner(generateSecretKey()),
         database: ":memory:",
+        dm: true,
+        dmRelays: urls,
+        subscriptions: [{ relays: urls, filters: [{ kinds: [1, 1111] }] }],
         relays: urls,
         readRelays: urls,
         transport: network.transport(),
@@ -290,7 +299,7 @@ test("unsigned/altered DM input, wrong accounts, IDs, wrappers and invalid publi
         bot.pubkey,
         standardEnvelope,
       );
-    await bot.receive(outer, "live", { relay: urls[0] });
+    await bot.dispatch(outer);
     await bot.idle();
     const anchor = saved;
     assert.ok(anchor);
@@ -352,6 +361,9 @@ test("context and delayed methods capture safe snapshots before caller mutation"
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
+    dm: true,
+    dmRelays: urls,
+    subscriptions: [{ relays: urls, filters: [{ kinds: [1, 1111] }] }],
     relays: urls,
     readRelays: urls,
     transport: {
@@ -376,7 +388,7 @@ test("context and delayed methods capture safe snapshots before caller mutation"
       tags: [["p", bot.pubkey]],
       content: "/ping",
     });
-    await bot.receive(event, "live", { relay: urls[0] });
+    await bot.dispatch(event);
     await bot.idle();
     assert.equal(published.filter((event) => event.kind === 1111).length, 1);
     const anchor = saved;

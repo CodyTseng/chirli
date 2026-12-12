@@ -10,6 +10,8 @@ const create = () =>
     mode: "nip4e",
     database: ":memory:",
     relays: ["ws://demo.invalid"],
+    dm: true as const,
+    dmRelays: ["ws://demo.invalid"],
     transport: network.transport(),
   });
 const first = create(),

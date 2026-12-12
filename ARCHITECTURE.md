@@ -13,7 +13,7 @@ Chirli is a Node.js SDK for Nostr private messages with text or attachments and 
 | Signers | `signer.ts`, `signers/`, `signers.ts` | Account capabilities and the internal protocol bridge |
 | Protocol | `protocol.ts`, `modes.ts`, `nip4e-compat.ts` | Envelope verification, mode policy and authenticated peer-key evidence |
 | Keys and metadata | `keys.ts`, `key-sync.ts`, `metadata.ts`, `messaging-metadata.ts`, `announcements.ts` | Key custody, device sync, verified metadata views and relay-list publication |
-| Network | `relay-pool.ts`, `relay.ts`, `inbox.ts` | Physical connections, bounded operations, reconnect demand and history recovery |
+| Network | `relay-pool.ts`, `relay.ts`, `subscription-manager.ts`, `inbox.ts` | Physical connections, bounded operations, reconnect demand and history recovery |
 | Persistence | `store.ts`, `storage.ts`, `storage-sqlite.ts` | Internal SQLite state and replaceable message/state persistence (`message-storage*.ts`) |
 
 Bot owns one internal client. Each queued message runs middleware before routing to a matching command or to the optional text fallback. AI/model adapters belong to applications.
@@ -27,8 +27,8 @@ Command execution, publication and discovery are independent: discovery never in
 ## Startup and shutdown
 
 1. Construct the Bot and register handlers and the full command set.
-2. `start()` first reads the account’s verified relay and Blossom announcements. Omitted settings inherit them. It publishes changed lists and key metadata, reconciles the public command catalog, and merges configured profile fields into the latest verified kind-0 event before publishing any profile changes.
-3. Startup opens inbox subscriptions and retries outgoing publications. It never replays claimed business inputs. Every write relay must accept command reconciliation. One ready DM replica can serve the Bot while other DM replicas reconnect.
+2. `start()` first reads the account’s verified relay and Blossom announcements. Omitted settings inherit them. It publishes changed lists and key metadata, reconciles the public command catalog when enabled, and merges configured profile fields into the latest verified kind-0 event before publishing any profile changes.
+3. Startup opens inbox subscriptions and retries outgoing publications. It never replays claimed business inputs. Command reconciliation, when enabled, must succeed on every write relay. One ready DM replica can serve the Bot while other DM replicas reconnect.
 4. The live runner prints the identity and QR after startup succeeds.
 
 Stop cancels subscription/reconnect demand and drains intake, handlers and SDK work. Close then releases owned resources. Application timers are stopped and awaited before their injected dependencies are closed. Handler calls to self-draining `idle`, `stop` or `close` reject; `requestStop()` requests shutdown without waiting on the caller.
@@ -41,7 +41,7 @@ Giftwrap and seal signatures, rumor hash/author, times and one-to-one routing ar
 
 - An unseen live claim may enter the serial conversation queue; different conversations can proceed concurrently.
 - A middleware stop, failure or crash does not reopen the claim. The SDK does not store an incoming callback payload to replay.
-- Routing retains an admitted live DM in private conversation history and sends detached copies to receipt observers. Passive historical inputs claim only their IDs, while outgoing self copies can still populate private history.
+- Routing retains an admitted live DM in private conversation history. Passive historical inputs claim only their IDs, while outgoing self copies can still populate private history.
 - Conversation history and outgoing publication have separate lifecycles from the ID claim. Applications own durable jobs, session coordination and idempotency for external effects.
 
 ## Outgoing messages
@@ -86,13 +86,13 @@ Tests cover protocol verification, persistence/restart, command reconciliation, 
 
 See [API](docs/API.md), [command lifecycle](docs/NIP-CD.md), [key custody](docs/KEYS.md), [storage](docs/STORAGE.md), [recovery](docs/RECOVERY.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## Optional access and timing middleware
+## Sender authorization
 
-`allowlist` returns ordinary middleware over the authenticated input identity. It runs only on a claimed live attempt, like other registered middleware. `request-timing.ts` supplies downstream middleware with a frozen duration and outcome metric and isolates observer callbacks from processing.
+`allowlist` returns ordinary middleware over the authenticated input identity. It runs only on a claimed live attempt, like other registered middleware.
 
 ## Public input isolation
 
-`public-inbox.ts` owns the verified kind 1/1111 subscription on `readRelays`. Admission checks signatures, source relay and structure, then requires a `p` tag targeting the bot or an explicitly qualified scoped command. The inbox atomically claims the event ID before enqueueing it. Matching commands take precedence over the fallback. There is no durable public input body or processing journal. Per-root queues and `public:` session keys stay separate from private message rows and peer sessions. `bot.observe`, message history/state/listing remain DM-only.
+The client supplies subscription filters and verified intake callbacks. The subscription manager owns the active subscriptions, their manual recovery and shutdown. Each subscription manages its own relay replicas through `inbox.ts`. With `dm: true`, a separate subscription receives kind 1059 gift wraps addressed to the account on the supplied `dmRelays`. Signed relay events are checked against their filter. Direct intake shares the verification and queue paths. Kind 1059 is decrypted and authenticated before its rumor reaches the common handler pipeline. `public-inbox.ts` validates thread structure and claims non-DM event IDs before enqueueing. Per-root queues and `public:` session keys stay separate from private message rows and peer sessions. Message history, state and listing remain DM-only.
 
 `public-thread.ts` parses legacy/NIP-22 topology, batches a root across legacy `#e` and modern `#E` (plus coordinate variants), and follows only the trigger ancestor branch under one deadline and size/lookup/depth limits. Public replies (kind 1111) and NIP-25 reactions (kind 7) share a durable outbox, configured write/source destinations, and exact-ID retries. Kind 1111 additionally targets the deduplicated, verified NIP-65 read relays of its p/P recipients; the outbox keeps the resolved targets for retry. Transport queries have no cancellation API; a timed-out resolver returns while already acquired transport queries settle under transport budgets. Stop drains active processing and cancels subscription/reconnect demand.
 

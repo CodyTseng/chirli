@@ -22,6 +22,8 @@ function openService() {
     storageKey,
     database,
     relays,
+    dm: true,
+    dmRelays: relays,
     messageStorage: new JsonMessageStorage(historyPath),
     transport: relay.transport(),
   });
@@ -50,6 +52,8 @@ const peer = new Bot({
   storageKey: generateSecretKey(),
   database: ":memory:",
   relays,
+  dm: true,
+  dmRelays: relays,
   transport: relay.transport(),
 });
 

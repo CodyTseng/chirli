@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { ReplyFileOptions } from "./blossom.js";
-import { markDeferredRequestFailure } from "./request-timing.js";
 import { commandArguments } from "./command-schema.js";
 import { InvalidArgsError } from "./errors.js";
 import {
@@ -168,14 +167,15 @@ export class BotHandlers<S = Record<string, unknown>> {
     this.definitions.set(definition.id, definition);
   }
 
-  /** All definitions are public on configured write relays. Authorization stays separate. */
+  /** Register a local handler and its definition for optional catalog synchronization. */
   command<const D extends BotCommandDefinition>(
     command: D,
     fn: CommandHandler<NoInfer<D>, S>,
     options: BotCommandOptions<S, NoInfer<D>> = {},
   ) {
     this.assertActive();
-    if ("publish" in options) throw new TypeError("Commands are always public");
+    if ("publish" in options)
+      throw new TypeError("Configure publication with announceCommands");
     if (
       "id" in options ||
       (typeof command === "object" && command !== null && "id" in command)
@@ -254,7 +254,6 @@ export class BotHandlers<S = Record<string, unknown>> {
       } catch (error) {
         if (!authorize) throw error;
         this.validatorFailures.set(ctx, { error });
-        markDeferredRequestFailure(ctx);
         return true;
       }
       if (!validated.success) {

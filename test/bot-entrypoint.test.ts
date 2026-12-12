@@ -53,6 +53,8 @@ test("new Bot registers commands before start and publishes discovery before sub
   const options = {
     database: ":memory:",
     relays: ["wss://demo.invalid"],
+    dm: true,
+    dmRelays: ["wss://demo.invalid"],
     recovery: false as const,
   };
   const bot = new Bot({ ...options, signer, transport });
@@ -298,6 +300,7 @@ test("retrying an interrupted migration resumes its signed declaration and opens
     database: ":memory:",
     mode: "nip4e",
     keySync: false,
+    dm: true,
     dmRelays: relays,
     recovery: false,
     transport: {

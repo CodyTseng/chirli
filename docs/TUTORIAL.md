@@ -41,7 +41,7 @@ npm run bot:commands
 
 Send `/hello` to get a greeting with a `nostr:npub1…` mention. Clients that support inline mentions can display it as the sender's profile name. See [NIP-27](https://github.com/nostr-protocol/nips/blob/master/27.md).
 
-The `runLive` helper selects a signer, constructs and starts a Bot, prints readiness and closes application-owned resources on signals. [Example runtime](https://github.com/CodyTseng/chirli/blob/main/examples/live/runtime.ts)
+The `runLive` helper calls your registration callback before it starts the Bot. Startup publishes the command definitions registered by that callback, then the helper prints readiness and handles shutdown. [Example runtime](https://github.com/CodyTseng/chirli/blob/main/examples/live/runtime.ts)
 
 ### Validate command parameters with Zod
 
@@ -93,6 +93,8 @@ Use the conversation’s key-value storage through `ctx.session`. The handler su
 ```ts
 const bot = new Bot<{ visits: number }>({
   signer,
+  dm: true,
+  dmRelays: ["wss://inbox.example"],
   database: "./chirli.sqlite",
 });
 
@@ -119,7 +121,7 @@ bot.handle(async (ctx) => {
 });
 ```
 
-Use `bot.use()` for shared middleware before routing. Use `observe()` for independent receipt monitoring. Observers do not determine processing success.
+Use `bot.use()` for shared middleware before routing. Count inputs or measure the downstream chain in your own middleware.
 
 ```ts
 bot.catch((error, ctx) => {
@@ -133,14 +135,14 @@ See the [event processing flow](API.md#event-processing-flow) for what stops bef
 
 ## 5. Understand public command synchronization
 
-All commands are public on configured write relays. Their definitions are synchronized before Bot startup finishes. Register the complete command set before starting; definitions absent locally are withdrawn.
+By default, the Bot makes its registered commands public on the configured write relays and synchronizes them during startup. Register the complete command set on the catalog owner; definitions absent locally are withdrawn. Use `announceCommands: false` for an instance that should run local commands without managing the public catalog.
 
 - To remove a command, omit it from the complete registry and restart with the same account/relays; startup publishes the withdrawal. Runtime additions remain supported.
 - Declare a typed argument schema in `command()` for typed arguments. Registration accepts an `authorize` callback.
 - Register `bot.use(allowlist(pubkeys))` first to authorize live senders before later middleware and handlers.
 - Use `discoverCommands()` to inspect metadata; discovery never installs handlers.
 
-Commands are declared automatically as kind `31992`, with `d` derived from the command name. Withdrawals use kind `5`; user-installed kind `10992` lists are untouched. See [commands](NIP-CD.md) for the complete contract.
+Register each command with `bot.command(definition, handler)`. With catalog management enabled, startup publishes the registered definitions as kind `31992`, with `d` derived from the command name. Withdrawals use kind `5`; user-installed kind `10992` lists are untouched. See [commands](NIP-CD.md) for the complete contract.
 
 ## 6. Move into your own application
 
@@ -160,6 +162,8 @@ import { Bot, nsecSigner } from "chirli";
 const signer = nsecSigner(nsecFromYourSecretManager);
 const bot = new Bot({
   signer,
+  dm: true,
+  dmRelays: ["wss://inbox.example"],
   database: "./chirli.sqlite",
 });
 

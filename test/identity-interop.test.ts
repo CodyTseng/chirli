@@ -566,7 +566,6 @@ test("failed self lookup blocks a new key claim, and legacy false still announce
   const strictFixture = simulated(() => []),
     strict = new Client({
       mode: "nip17",
-      nip4eCompatibility: false,
       identity,
       relays: ["ws://metadata.invalid"],
       transport: strictFixture.transport,

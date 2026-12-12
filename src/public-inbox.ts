@@ -1,13 +1,7 @@
 import type { UploadFileResult } from "./blossom.js";
 import type { Event, EventTemplate } from "nostr-tools";
 import { hexKey, signChecked, type Identity } from "./protocol.js";
-import {
-  commandRelayURL,
-  parseCommandHead,
-  matchesCommandScopes,
-  type CommandDefinition,
-} from "./nipcd.js";
-import { InboxSubscription, type ReconnectOptions } from "./inbox.js";
+import { commandRelayURL } from "./nipcd.js";
 import { relayUnion } from "./relay-roles.js";
 import {
   PublicThreads,
@@ -19,11 +13,7 @@ import {
   type ThreadOptions,
 } from "./public-thread.js";
 import type { Store } from "./store.js";
-import {
-  localReadBoundary,
-  publishDiscoveredRelays,
-  type Transport,
-} from "./relay.js";
+import { publishDiscoveredRelays, type Transport } from "./relay.js";
 import type { MessagingMetadata } from "./messaging-metadata.js";
 export interface PublicInboxOptions {
   thread?: PublicThreadOptions;
@@ -33,21 +23,15 @@ export interface PublicInput {
   relay: string;
   conversation: string;
 }
+export type DispatchResult = "queued" | "duplicate" | "ignored";
 type Outbox = { event: Event; relays: string[]; recipientRelays?: string[] }[];
 type Journal = { version: 2; outbox: Outbox };
 
-/** Public subscriptions on read relays, isolated from private message handling. */
+/** Signed event admission, thread operations and public outbox. */
 export class PublicInbox {
   private state: Journal;
-  private subscriptions?: InboxSubscription;
-  private running = false;
-  private broadSubscription?: boolean;
-  private initialReady = false;
-  private starting?: Promise<void>;
-  private generation = 0;
   private queues = new Map<string, Promise<void>>();
   private flushing?: Promise<void>;
-  private relays: string[];
   readonly threads: PublicThreads;
   constructor(
     private identity: Identity,
@@ -55,19 +39,16 @@ export class PublicInbox {
     private transport: Transport,
     options: PublicInboxOptions & { relays: readonly string[] },
     private writes: string[],
-    private reconnect: false | ReconnectOptions | undefined,
-    private definitions: () => CommandDefinition[],
     private process: (input: PublicInput) => Promise<void>,
     private report: (error: unknown) => void,
     private metadata?: Pick<
       MessagingMetadata,
       "configuredRelays" | "recipientReadRelays"
     >,
+    private sourceRelays: readonly string[] = options.relays,
   ) {
-    if (!Array.isArray(options.relays) || !options.relays.length)
-      throw new TypeError("A public inbox requires nonempty readRelays");
-    this.relays = [...new Set(options.relays.map(commandRelayURL))];
-    this.threads = new PublicThreads(transport, this.relays, options.thread);
+    const relays = [...new Set(options.relays.map(commandRelayURL))];
+    this.threads = new PublicThreads(transport, relays, options.thread);
     const existing = store.metadata<Journal>("public-inputs");
     if (
       existing &&
@@ -84,130 +65,33 @@ export class PublicInbox {
     const structure = threadStructure(event);
     return `public:${structure.root ? referenceKey(structure.root) : `e:${event.id}`}`;
   }
-  private accepted(event: Event, relay: string) {
-    if (
-      ![1, 1111].includes(event.kind) ||
-      event.pubkey === this.identity.pubkey ||
-      !this.relays.includes(commandRelayURL(relay))
-    )
-      return false;
+  /** The caller has verified the event and, for relay intake, its filter and source. */
+  admit(
+    event: Event,
+    source: "live" | "history",
+    relay = "",
+    boundary?: number,
+  ): DispatchResult {
+    let conversation: string;
     try {
-      threadStructure(event);
+      conversation = this.conversation(event);
     } catch {
-      return false;
+      return "ignored";
     }
-    const executor = this.identity.pubkey;
-    if (
-      event.tags.some(([name, target]) => name === "p" && target === executor)
-    )
-      return true;
-    return this.definitions().some((definition) => {
-      const result = parseCommandHead(
-        event.content,
-        definition.command,
-        executor,
-      );
-      return (
-        result.status === "matched" &&
-        result.qualifier === executor &&
-        matchesCommandScopes(definition.scopes ?? [], event, { relay })
-      );
-    });
-  }
-  start(commandKinds: number[]): Promise<void> {
-    // Qualified commands can target the bot without a p tag.
-    const broad = commandKinds.length > 0;
-    // initialReady gates inbox initialization only. A failed REQ still needs retry even
-    // on an OPEN socket; an active REQ does not become disconnected while awaiting EOSE.
-    const reusable =
-      this.initialReady &&
-      (this.reconnect !== false || this.subscriptions?.hasUsableSubscription());
-    if (
-      this.running &&
-      broad === this.broadSubscription &&
-      (reusable || this.starting)
-    )
-      return this.starting ?? Promise.resolve();
-    this.subscriptions?.close();
-    this.subscriptions = undefined;
-    this.running = true;
-    this.broadSubscription = broad;
-    this.initialReady = false;
-    const generation = ++this.generation;
-    const current = () =>
-      this.running &&
-      this.generation === generation &&
-      this.subscriptions === subscription;
-    const initialize = async () => {
-      if (!current()) return;
-      this.initialReady = true;
-      await this.flush();
-    };
-    const subscription = new InboxSubscription({
-      transport: this.transport,
-      store: this.store,
-      relays: this.relays,
-      filter: {
-        kinds: [1, 1111],
-        ...(broad ? {} : { "#p": [this.identity.pubkey] }),
-        limit: 500,
-      },
-      recovery: false,
-      localReadWindow: true,
-      reconnect: this.reconnect,
-      receive: async (event, source, relay) => {
-        this.receive(event, source, relay);
-      },
-      error: this.report,
-      reconnected: initialize,
-    });
-    this.subscriptions = subscription;
-    const task = (async () => {
-      try {
-        await subscription.ready;
-      } catch (error) {
-        if (current()) {
-          this.initialReady = false;
-          if (this.reconnect === false) {
-            this.subscriptions = undefined;
-            this.running = false;
-            subscription.close();
-          }
-          // Otherwise retain managed automatic retries. A same-filter start after rejection
-          // can replace this unready owner, unless it has already recovered.
-        }
-        throw error;
-      }
-      await initialize();
-    })().finally(() => {
-      if (this.starting === task) this.starting = undefined;
-    });
-    this.starting = task;
-    return task;
-  }
-  receive(input: Event, source: "live" | "history", relay?: string): boolean {
-    if (!this.running || !relay) return false;
-    const boundary = localReadBoundary(input),
-      event = publicEvent(input);
-    if (!event || !this.accepted(event, relay)) return false;
+    if (!this.store.claimInput(event.id)) return "duplicate";
     if (
       source === "history" &&
-      boundary !== undefined &&
-      event.created_at > boundary
+      (boundary === undefined || event.created_at <= boundary)
     )
-      source = "live";
-    if (!this.store.claimInput(event.id)) return false;
-    if (source === "live")
-      this.enqueue({ event, relay, conversation: this.conversation(event) });
-    return true;
+      return "ignored";
+    this.enqueue({ event, relay, conversation });
+    return "queued";
   }
   private enqueue(input: PublicInput) {
-    const { event, relay, conversation } = input;
+    const { conversation } = input;
     const task = (this.queues.get(conversation) ?? Promise.resolve())
       .catch(() => {})
-      .then(async () => {
-        if (this.accepted(event, relay)) await this.process(input);
-      })
+      .then(() => this.process(input))
       .catch((error) => this.report(error))
       .finally(() => {
         if (this.queues.get(conversation) === task)
@@ -218,8 +102,7 @@ export class PublicInbox {
   /** A delayed signed event is sufficient but does not carry verified relay provenance. */
   target(input: Event): PublicInput {
     const event = publicEvent(input);
-    if (!event || ![1, 1111].includes(event.kind))
-      throw new TypeError("Expected a valid signed kind 1/1111 event");
+    if (!event) throw new TypeError("Expected a valid signed public event");
     threadStructure(event);
     return { event, relay: "", conversation: this.conversation(event) };
   }
@@ -268,7 +151,9 @@ export class PublicInbox {
   private sourceRelay(input: PublicInput) {
     if (!input.relay) return "";
     const relay = commandRelayURL(input.relay);
-    return this.relays.includes(relay) ? relay : "";
+    return this.sourceRelays.some((url) => commandRelayURL(url) === relay)
+      ? relay
+      : "";
   }
   private async publishOutput(input: PublicInput, template: EventTemplate) {
     const event = await signChecked(this.identity, template);
@@ -357,14 +242,6 @@ export class PublicInbox {
   }
   thread(input: PublicInput, options?: ThreadOptions) {
     return this.threads.resolve(input.event, options);
-  }
-  stop() {
-    this.running = false;
-    this.generation++;
-    this.initialReady = false;
-    this.starting = undefined;
-    this.subscriptions?.close();
-    this.subscriptions = undefined;
   }
   async idle() {
     while (this.queues.size) await Promise.all(this.queues.values());

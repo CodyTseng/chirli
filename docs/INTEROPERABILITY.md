@@ -19,7 +19,7 @@ Public giftwrap routing uses the recipient's stable identity key. Self copies us
 
 ## Compatibility and key custody
 
-NIP-17 mode announces the account's own public key in the `n` tag. NIP-4E mode announces its current split key. Both modes receive both supported formats. The SDK accepts the legacy `nip4eCompatibility` option for compatibility. Either value publishes the announcement.
+NIP-17 mode announces the account's own public key in the `n` tag. NIP-4E mode announces its current split key. Both modes receive both supported formats.
 
 A valid declaration or authenticated seal is evidence that a peer supports the extension. Metadata is limited to what the configured relays and local storage have observed. If another device publishes a conflicting key, use the [key migration procedure](KEYS.md#explicit-migration-and-upgrade).
 

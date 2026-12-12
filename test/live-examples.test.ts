@@ -19,6 +19,7 @@ import { parseEnv } from "node:util";
 import {
   generateSecretKey,
   getPublicKey,
+  nsecSigner,
   type Message,
   WebSocketTransport,
 } from "../src/index.js";
@@ -100,6 +101,7 @@ async function fixture(
   profile: string,
   mode: "nip17" | "nip4e" = "nip17",
   partialFailure = false,
+  inheritInbox = false,
 ) {
   const cleanup: (() => Promise<void>)[] = [];
   const close = async () => {
@@ -174,6 +176,36 @@ async function fixture(
       assert.deepEqual(relays, [relay.url]);
     const botPubkey = setup.stdout.match(/Bot identity: ([0-9a-f]{64})/)?.[1];
     assert.ok(botPubkey);
+    if (inheritInbox) {
+      const inbox = await testRelay();
+      cleanup.push(() => inbox.close());
+      const signer = nsecSigner(CHIRLI_NSEC);
+      const wire = new WebSocketTransport(1000);
+      try {
+        await wire.publish(
+          [relay.url],
+          await signer.signEvent({
+            kind: 10050,
+            created_at: Math.floor(Date.now() / 1000),
+            tags: [["relay", inbox.url]],
+            content: "",
+          }),
+        );
+      } finally {
+        wire.close();
+        await signer.close();
+      }
+      const envFile = await readFile(file, "utf8");
+      await writeFile(
+        file,
+        [
+          envFile.replace(/^CHIRLI_(?:DM_)?RELAYS=.*$/gm, ""),
+          ...["READ", "WRITE", "DISCOVERY"].map(
+            (role) => `CHIRLI_${role}_RELAYS=${relay.url}`,
+          ),
+        ].join("\n"),
+      );
+    }
     const peer = new Client({
         identity,
         relays: [relay.url],
@@ -523,6 +555,24 @@ test("live runner labels an unavailable replica as warning and remains ready to 
     assert.match(demo.output, /relay=ws:\/\/127\.0\.0\.1:\d+/);
     assert.match(demo.output, /ECONNREFUSED/);
     assert.ok(!demo.output.includes("[error][startup]"));
+    assert.equal(await demo.request("/ping"), "pong");
+  } finally {
+    await demo.close();
+  }
+});
+
+test("live runner keeps the account's verified inbox when no DM override is set", async () => {
+  const demo = await fixture("commands", "nip17", false, true);
+  const announcements = () =>
+    [...demo.relay.events.values()].filter(
+      (event) => event.pubkey === demo.botPubkey && event.kind === 10050,
+    );
+  try {
+    assert.equal(announcements().length, 1);
+    assert.notEqual(announcements()[0].tags[0][1], demo.relay.url);
+    assert.equal(await demo.request("/ping"), "pong");
+    await demo.restart();
+    assert.equal(announcements().length, 1);
     assert.equal(await demo.request("/ping"), "pong");
   } finally {
     await demo.close();

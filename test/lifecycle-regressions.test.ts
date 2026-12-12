@@ -39,6 +39,9 @@ const options = (wire: Transport) => ({
   identity: localNip17Identity(),
   transport: wire,
   relays: [url],
+  subscriptions: [
+    { relays: [url], filters: [{ kinds: [1, 1111] }, { kinds: [1111] }] },
+  ],
   database: ":memory:",
   keySync: false as const,
   recovery: false as const,
@@ -87,7 +90,7 @@ test("concurrent start calls share readiness and initialization failures", {
         outcomes.map((result) => result.status),
         failure ? ["rejected", "rejected"] : ["fulfilled", "fulfilled"],
       );
-      assert.equal(subscriptions, failure ? 1 : 3);
+      assert.equal(subscriptions, failure ? 1 : 4);
     } finally {
       await client.close();
     }
@@ -130,7 +133,7 @@ test("stop cancels pending initialization before a serialized restart", {
     await Promise.all([initial, stopped, restarted]);
     assert.equal(metadata, 2);
     assert.equal(inbox, 1, "the canceled startup must not install an inbox");
-    assert.equal(publicInbox, 1);
+    assert.equal(publicInbox, 2);
   } finally {
     await client.close();
   }
@@ -418,11 +421,7 @@ test("a stopped Bot rejects DM, public, and own-copy input without consuming the
     created_at: Math.floor(Date.now() / 1000),
   });
   try {
-    assert.equal(
-      await client.receive(note, "live", { relay: url }),
-      false,
-      "not started yet",
-    );
+    await assert.rejects(client.dispatch(note), /Start the bot/);
     await client.start();
     const incoming = await wrap(
       rumor(peer.pubkey, owner.pubkey, "post-stop DM"),
@@ -442,14 +441,14 @@ test("a stopped Bot rejects DM, public, and own-copy input without consuming the
     for (const source of ["live", "history"] as const) {
       assert.equal(await client.receive(incoming, source), false);
       assert.equal(await client.receive(self, source), false);
-      assert.equal(await client.receive(note, source, { relay: url }), false);
     }
+    await assert.rejects(client.dispatch(note), /Start the bot/);
     await assert.rejects(client.syncHistory(), /Start the client/);
     assert.deepEqual(client.history(peer.pubkey).messages, []);
     assert.deepEqual([dm, pub], [0, 0]);
     await client.start();
     assert.equal(await client.receive(incoming, "live"), true);
-    assert.equal(await client.receive(note, "live", { relay: url }), true);
+    assert.equal(await client.dispatch(note), "queued");
     assert.equal(await client.receive(self, "history"), true);
     await client.idle();
     assert.deepEqual([dm, pub], [1, 1]);

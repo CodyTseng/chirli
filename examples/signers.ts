@@ -9,6 +9,8 @@ async function run(signer: Signer, mode: "nip17" | "nip4e") {
   const options = {
     mode,
     relays: ["ws://memory.invalid"],
+    dm: true as const,
+    dmRelays: ["ws://memory.invalid"],
     database: ":memory:",
   };
   const service = new Bot({ ...options, signer, transport: relay.transport() });

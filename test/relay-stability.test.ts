@@ -7,6 +7,7 @@ import {
   generateSecretKey,
   type Transport,
 } from "../src/index.js";
+import { testPublicSubscription } from "./public-inbox-fixture.js";
 import { PublicInbox } from "../src/public-inbox.js";
 import { localNip17Identity } from "../src/protocol.js";
 import { MemoryRelay } from "../examples/_support.js";
@@ -96,15 +97,8 @@ const makeEvent = (
     tags: [],
     content: `/ping@${npubEncode(pubkey)}`,
   });
-const definition = {
-  id: "ping",
-  command: "ping",
-  title: "Ping",
-  description: "Ping",
-  scopes: ["kind:1"],
-};
 
-test("explicit same-kind sync reopens a disconnected formerly-ready public inbox without background retry", async () => {
+test("command sync restores a disconnected inbox with its original filter", async () => {
   const network = new ControlledRelays(),
     author = localNip17Identity();
   let calls = 0,
@@ -116,6 +110,7 @@ test("explicit same-kind sync reopens a disconnected formerly-ready public inbox
     readRelays: [urls[0]],
     transport: network.transport,
     reconnect: false,
+    subscriptions: [{ relays: [urls[0]], filters: [{ kinds: [1] }] }],
   });
   bot.command({ command: "ping", scopes: ["kind:1"] }, (ctx) => {
     calls++;
@@ -166,7 +161,56 @@ test("explicit same-kind sync reopens a disconnected formerly-ready public inbox
   }
 });
 
-test("one failed replica does not recycle another healthy public replica; all-down explicit retry restores demand", async () => {
+test("a reconnect retries the same public reply despite a failed DM outbox", async () => {
+  const network = new ControlledRelays();
+  const author = localNip17Identity();
+  const replies: string[] = [];
+  let failPublic = true;
+  const bot = new Bot({
+    signer: nsecSigner(generateSecretKey()),
+    database: ":memory:",
+    relays: [urls[0]],
+    subscriptions: [{ relays: [urls[0]], filters: [{ kinds: [1] }] }],
+    reconnect: { initialDelayMs: 1, maxDelayMs: 1, jitter: 0 },
+    transport: {
+      ...network.transport,
+      async publish(relays, event) {
+        if (event.kind === 1059) throw new Error("DM destination unavailable");
+        if (event.kind === 1111) {
+          replies.push(event.id);
+          if (failPublic) throw new Error("Public destination unavailable");
+        }
+        await network.wire.publish(relays, event);
+      },
+    },
+  });
+  bot.command({ command: "ping", scopes: ["kind:1"] }, async (ctx) => {
+    await ctx.reply("pong");
+  });
+  try {
+    await bot.start();
+    assert.equal(
+      (await bot.send(author.pubkey, "pending DM")).status,
+      "pending",
+    );
+    await network.wire.publish(urls, await makeEvent(author, bot.pubkey, 1));
+    await bot.idle();
+    assert.equal(replies.length, 1);
+    const replica = network.latest(urls[0]);
+    assert.ok(replica);
+    failPublic = false;
+    replica.drop();
+    await until(() => replies.length === 2);
+    assert.equal(replies[1], replies[0]);
+    await assert.rejects(bot.flushOutbox(), AggregateError);
+    assert.equal(replies.length, 2);
+  } finally {
+    await bot.close();
+    network.close();
+  }
+});
+
+test("one failed replica does not recycle another healthy public replica; command sync restores demand when all are down", async () => {
   const network = new ControlledRelays(),
     author = localNip17Identity();
   let calls = 0;
@@ -177,6 +221,7 @@ test("one failed replica does not recycle another healthy public replica; all-do
     readRelays: urls,
     transport: network.transport,
     reconnect: false,
+    subscriptions: [{ relays: urls, filters: [{ kinds: [1] }] }],
   });
   bot.command({ command: "ping", scopes: ["kind:1"] }, () => {
     calls++;
@@ -249,8 +294,6 @@ test("automatic relay recovery does not dispatch history or repeat failed handle
     network.transport,
     { relays: urls },
     urls,
-    { initialDelayMs: 1, maxDelayMs: 1, jitter: 0 },
-    () => [definition],
     async (input) => {
       calls.set(input.event.id, (calls.get(input.event.id) ?? 0) + 1);
       if (input.event.id === liveFailure.id)
@@ -258,8 +301,13 @@ test("automatic relay recovery does not dispatch history or repeat failed handle
     },
     () => {},
   );
+  const subscription = testPublicSubscription(inbox, network.transport, urls, {
+    initialDelayMs: 1,
+    maxDelayMs: 1,
+    jitter: 0,
+  });
   try {
-    await assert.rejects(inbox.start([1]));
+    await assert.rejects(subscription.ready);
     await until(() => network.latest(urls[0])?.ready === true);
     await inbox.idle();
     assert.equal(calls.size, 0);
@@ -289,7 +337,7 @@ test("automatic relay recovery does not dispatch history or repeat failed handle
     assert.ok(claims.has(offlineHistory.id));
   } finally {
     releaseSecond();
-    inbox.stop();
+    subscription.close();
     await inbox.idle();
     network.close();
   }
@@ -330,17 +378,20 @@ test("stop fences delayed first relay recovery before the pending publication fl
     transport,
     { relays: [urls[0]] },
     urls,
-    { initialDelayMs: 1, maxDelayMs: 1, jitter: 0 },
-    () => [definition],
     async () => {
       calls++;
     },
     () => {},
   );
+  const subscription = testPublicSubscription(inbox, transport, [urls[0]], {
+    initialDelayMs: 1,
+    maxDelayMs: 1,
+    jitter: 0,
+  });
   try {
-    await assert.rejects(inbox.start([1]));
+    await assert.rejects(subscription.ready);
     await until(() => network.attempts(urls[0]) === 2);
-    inbox.stop();
+    subscription.close();
     release();
     await new Promise((resolve) => setImmediate(resolve));
     await inbox.idle();
@@ -352,7 +403,7 @@ test("stop fences delayed first relay recovery before the pending publication fl
     assert.equal(network.attempts(urls[0]), 2);
   } finally {
     release();
-    inbox.stop();
+    subscription.close();
     await inbox.idle();
     network.close();
   }

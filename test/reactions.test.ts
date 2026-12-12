@@ -31,6 +31,8 @@ for (const mode of ["nip17", "nip4e"] as const) {
     const bot = new Bot({
       signer,
       mode,
+      dm: true,
+      dmRelays: relays,
       relays,
       database: ":memory:",
       transport: {
@@ -157,6 +159,8 @@ for (const kind of [1, 1111] as const) {
     const bot = new Bot({
       signer,
       database: ":memory:",
+      dm: true,
+      subscriptions: [{ relays: [source], filters: [{ kinds: [1, 1111] }] }],
       dmRelays: [write],
       discoveryRelays: [],
       readRelays: [source],
@@ -207,7 +211,7 @@ for (const kind of [1, 1111] as const) {
         content: `/react@nostr:${(await import("nostr-tools/nip19")).npubEncode(bot.pubkey)}`,
       });
       fail = true;
-      assert.equal(await bot.receive(input, "live", { relay: source }), true);
+      await transport.publish([source], input);
       await bot.idle();
       assert.equal(result?.status, "pending");
       assert.equal(published.length, 1);
@@ -241,7 +245,7 @@ for (const kind of [1, 1111] as const) {
       ]);
       await assert.rejects(
         bot.react({ ...input, sig: "0".repeat(128) }),
-        /Expected a valid signed kind 1\/1111 event/,
+        /Expected a valid signed public event/,
       );
       await assert.rejects(bot.react(input, " "), /Nonempty reaction/);
       assert.equal(published.length, 3);

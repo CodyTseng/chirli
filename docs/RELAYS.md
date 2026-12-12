@@ -5,6 +5,7 @@ Set each relay role independently. The common `relays` option supplies any role 
 ```ts
 const bot = new Bot({
   signer,
+  dm: true,
   dmRelays: ["wss://inbox.example"],
   readRelays: ["wss://read.example"],
   writeRelays: ["wss://write.example"],
@@ -14,8 +15,8 @@ await bot.start();
 
 | Role | Purpose | Default hosts |
 | --- | --- | --- |
-| `dmRelays` | Subscribe to the inbox, recover history and provide delivery fallback | relay.psstpsst.chat, nos.lol, relay.ditto.pub |
-| `readRelays` | Subscribe to public events and advertise where others should send tagged events | nos.lol, relay.primal.net, relay.ditto.pub, offchain.pub |
+| `dmRelays` | Receive and recover DMs when enabled, and provide delivery fallback | relay.psstpsst.chat, nos.lol, relay.ditto.pub |
+| `readRelays` | Look up threads and advertise where others should deliver tagged events | nos.lol, relay.primal.net, relay.ditto.pub, offchain.pub |
 | `writeRelays` | Publish commands and account metadata | Same as `readRelays` |
 | `discoveryRelays` | Find peer relay lists and distribute public account announcements | Same as `readRelays` and `writeRelays` |
 
@@ -23,7 +24,7 @@ Defaults are exported as `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WR
 
 ## Account announcements
 
-Before opening its inboxes, Chirli reads the account’s newest verified `10002`, `10050`, and `10063` from discovery and explicitly configured write/DM relays. It also checks the account’s advertised write relays for its DM and Blossom lists. An explicitly configured role (including the common `relays` shorthand) takes precedence. Omitted roles and Blossom servers inherit usable values from the account announcements. Built-in defaults fill settings that have no usable remote value. An empty remote DM list is preserved while the runtime falls back to a usable DM inbox. Chirli keeps the newest verified version of each list in the local database. Older replicas cannot roll back those settings. If every bootstrap query fails, Chirli reports the failure and skips list publication for that attempt. If an advertised write relay cannot be checked and an inherited DM or Blossom list is still unknown, Chirli uses its runtime fallback and defers publishing that list.
+Before opening its inboxes, Chirli reads the account’s newest verified `10002`, `10050`, and `10063` from discovery and explicitly configured write/DM relays. It also checks the account’s advertised write relays for its DM and Blossom lists. An explicitly configured role (including the common `relays` shorthand) takes precedence. With `dm: "inherit"`, the supplied `dmRelays` is the fallback for the account’s verified inbox list. Omitted roles and Blossom servers inherit usable values from the account announcements. Built-in defaults fill settings that have no usable remote value. An empty remote DM list is preserved while outbound routing can still use its DM relay fallback. Chirli keeps the newest verified version of each list in the local database. Older replicas cannot roll back those settings. If every bootstrap query fails, Chirli reports the failure and skips list publication for that attempt. If an advertised write relay cannot be checked and an inherited DM or Blossom list is still unknown, Chirli uses its runtime fallback and defers publishing that list.
 
 | Kind | Published data | Targets |
 | --- | --- | --- |
@@ -37,7 +38,7 @@ Each public list requires one positive ACK from the configured write relays. The
 
 ## Readiness and delivery
 
-- **Inbox startup.** One DM relay must finish its initial read window (real EOSE or the long-lived inbox fallback below) and finish its initial recovery attempt. Other replicas can continue reconnecting. If all initial attempts fail, startup rejects. See [recovery](RECOVERY.md).
+- **Inbox startup.** When automatic DM reception is enabled, one DM relay must finish its initial read window (real EOSE or the long-lived inbox fallback below) and finish its initial recovery attempt. Other replicas can continue reconnecting. If all initial attempts fail, startup rejects. See [recovery](RECOVERY.md).
 - **Discovery.** Metadata queries combine successful relay snapshots. If every query fails, discovery reports an error. Results reflect only what those relays returned.
 - **Delivery.** Each encrypted peer or self copy needs one positive ACK. Relay acceptance indicates that a relay accepted the event. A wholly unsuccessful bundle stays in the outbox. `flushOutbox()`, startup and reconnect reuse the original ciphertext, IDs and targets.
 
@@ -81,15 +82,15 @@ After building, run `npm run example:local` for a two-relay loopback demo.
 
 Command startup synchronization reads the broad own-author 31992 snapshot once per write relay (bounded paging if needed), not one query per command and not remote withdrawal history. Local pending kind 5 requests retry unchanged even when relays already removed their targets. Confirmed local definitions absent from fresh snapshots do not trigger repeated withdrawals. Independent command discovery uses author-scoped 31992/5 snapshots to verify deletions across replicas. Silent relay caps/omissions cannot be detected universally.
 
-## Public listening on read relays
+## Custom event subscriptions
 
-Chirli subscribes to public kinds 1 and 1111 on `readRelays`. Without a public command it filters by the bot’s `p` tag at the relay. With public commands it also receives untagged events and checks explicit targeting locally. Set `readRelays: []` to disable public listening. Replicas reconnect through the shared managed subscription layer; initial history is not executed; the no-EOSE fallback below uses a conservative authenticated timestamp boundary. Replies route to configured write relays, the configured source relay, and the advertised NIP-65 read relays of users tagged in the reply. Public thread lookups use `readRelays` and bounded query budgets. See [public input](PUBLIC.md).
+Configure public listening explicitly using `subscriptions` or `bot.subscribe()`. Each entry lists its own relays and Nostr filters. Command registration leaves these filters in place. Replicas reconnect through the managed subscription layer. Initial public history is claimed without running handlers. Replies route to configured write relays, the configured source relay, and the advertised NIP-65 read relays of tagged users. Thread lookups use `readRelays`. See [public input](PUBLIC.md).
 
 ## Current subscription health and initial recovery
 
 Physical connection health, subscription usability and initial read completion are separate. The built-in pool considers a relay connected only while its current WebSocket is OPEN; EOSE, REQ rejection and AUTH completion are not connection signals. Heartbeat failure retires the socket. An OPEN socket waiting for EOSE remains connected, but an OPEN socket does not repair a failed REQ. These are internal checks, with no new public status API. A custom Transport without a physical socket probe remains unknown and uses its own subscription lifecycle; Chirli never infers its socket state from EOSE.
 
-Failed subscription attempts are removed immediately and late callbacks are fenced. With `reconnect:false`, no background retry is scheduled. If all public replicas later become unavailable, explicit `syncCommands()` starts a fresh same-kind attempt. Another usable replica is preserved, even if it is still awaiting its initial read completion. Automatic reconnect remains the default and repairs replica demand independently with the existing backoff.
+Failed subscription attempts are removed immediately and late callbacks are fenced. With `reconnect:false`, no background retry is scheduled. If every replica for a public filter becomes unavailable, a successful `syncCommands()` on a catalog owner reopens that filter on its configured relays. With catalog management disabled, restart the Bot with `await bot.stop(); await bot.start()` to reopen subscriptions manually. A filter with a usable replica keeps its current subscriptions, including replicas still awaiting their initial read completion. Automatic reconnect remains the default and repairs replica demand independently with the existing backoff.
 
 Initial reads and reconnect scans can deliver DMs at or after first activation through the same middleware and router as live DMs. They can also restore eligible outgoing self copies and retry pending outgoing publications. They never rerun a previously claimed business input. Stop fences delayed recovery and cancels reconnect demand.
 

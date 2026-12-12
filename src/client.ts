@@ -13,22 +13,31 @@ import {
 } from "./blossom.js";
 import {
   PublicInbox,
+  type DispatchResult,
   type PublicInboxOptions,
   type PublicInput,
 } from "./public-inbox.js";
 import {
   inputOf,
+  signedEvent,
   type Input,
   threadLimit,
   type ThreadOptions,
   type ThreadResult,
 } from "./public-thread.js";
-import { getEventHash, type Event, type EventTemplate } from "nostr-tools";
+import {
+  getEventHash,
+  matchFilter,
+  type Event,
+  type EventTemplate,
+  type Filter,
+} from "nostr-tools";
 import { identityFromSigner } from "./signers.js";
 import type { Signer } from "./signer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Store, type Message } from "./store.js";
 import {
+  localReadBoundary,
   WebSocketTransport,
   type Transport,
   type WebSocketTransportOptions,
@@ -55,11 +64,8 @@ import {
   type MessagingProtocol,
   type ProtocolMode,
 } from "./modes.js";
-import {
-  InboxSubscription,
-  type ReconnectOptions,
-  type RecoveryOptions,
-} from "./inbox.js";
+import type { ReconnectOptions, RecoveryOptions } from "./inbox.js";
+import { SubscriptionManager } from "./subscription-manager.js";
 import {
   validateCommandDefinition,
   type CommandDefinition,
@@ -132,21 +138,43 @@ export interface SendOptions {
   replyTo?: string;
 }
 
-export interface IntakeMetadata {
+interface IntakeMetadata {
   relay?: string;
 }
 
+export interface EventSubscription {
+  relays: readonly string[];
+  filters: readonly Filter[];
+}
+
+export function copySubscription(entry: EventSubscription): EventSubscription {
+  if (
+    !entry ||
+    !Array.isArray(entry.relays) ||
+    !Array.from(entry.relays).every(websocketURL) ||
+    !Array.isArray(entry.filters) ||
+    !Array.from(entry.filters).every(
+      (filter) =>
+        filter && typeof filter === "object" && !Array.isArray(filter),
+    )
+  )
+    throw new TypeError(
+      "Expected a subscription with relay URLs and Nostr filters",
+    );
+  return structuredClone(entry);
+}
+
 export interface CommonClientOptions {
+  subscriptions?: readonly EventSubscription[];
+  /** Reconcile Bot-owned command definitions on write relays. Defaults to true for Bot. */
+  announceCommands?: boolean;
   profile?: ProfileOptions;
   publicInbox?: PublicInboxOptions;
   metadataCache?: false | MetadataCacheOptions;
   keySync?: false | KeySyncOptions;
-  /** @deprecated Both modes always publish their messaging public key. */
-  nip4eCompatibility?: boolean;
   reconnect?: false | ReconnectOptions;
   recovery?: false | RecoveryOptions;
   relays?: string[];
-  dmRelays?: string[];
   readRelays?: string[];
   writeRelays?: string[];
   discoveryRelays?: readonly string[];
@@ -162,6 +190,10 @@ export interface CommonClientOptions {
 
 /** Invalid backend and protocol combinations are rejected before runtime in TypeScript. */
 type ClientConfiguration = CommonClientOptions &
+  (
+    | { dm?: false; dmRelays?: string[] }
+    | { dm?: boolean | "inherit"; dmRelays: string[] }
+  ) &
   (
     | {
         transport: Transport;
@@ -195,10 +227,6 @@ export type MessageHandler = (
   message: Message,
   admit: AdmitMessage,
   anchor: DecodedEnvelope,
-) => void | Promise<void>;
-
-export type MessageObserver = (
-  message: Readonly<Message>,
 ) => void | Promise<void>;
 
 export type ErrorHandler = (
@@ -238,7 +266,7 @@ export class Client {
     }
   >();
   private commands: CommandCatalog;
-  private publicInbox?: PublicInbox;
+  private publicInbox!: PublicInbox;
   private publicHandlers = new Set<(input: PublicInput) => Promise<void>>();
   private commandRevision = 0;
   private syncedCommandRevision = -1;
@@ -251,18 +279,18 @@ export class Client {
   private readonly account: Identity;
 
   readonly mode: ProtocolMode;
-  readonly nip4eCompatibility = true;
   private keys: EncryptionKeys;
   private rotationTimer?: ReturnType<typeof setTimeout>;
   private protocol: MessagingProtocol;
   private transport: Transport;
   private ownsTransport: boolean;
-  private observers = new Set<MessageObserver>();
   private handlers = new Map<MessageHandler, boolean>();
   private errors = new Set<ErrorHandler>();
   private queues = new Map<string, Promise<void>>();
   private intake: Promise<void> = Promise.resolve();
-  private sub?: InboxSubscription;
+  private readonly subscriptions = new SubscriptionManager();
+  private readonly configuredSubscriptions: EventSubscription[];
+  private readonly subscriptionRelays: string[];
   private running = false;
   private dmActivatedAt?: number;
   private closed = false;
@@ -299,12 +327,43 @@ export class Client {
   private constructor(input: ClientConfiguration & { identity: Identity }) {
     rejectRemovedIntakeOptions(input);
     const { identity, ...configuration } = input;
+    if (
+      configuration.dm !== undefined &&
+      typeof configuration.dm !== "boolean" &&
+      configuration.dm !== "inherit"
+    )
+      throw new TypeError('dm must be true, false, or "inherit"');
+    if (
+      configuration.dm &&
+      (!Array.isArray(configuration.dmRelays) || !configuration.dmRelays.length)
+    )
+      throw new TypeError(
+        "Enabling DM intake requires explicit dmRelays with a nonempty list of WebSocket URLs",
+      );
+    if (
+      configuration.announceCommands !== undefined &&
+      typeof configuration.announceCommands !== "boolean"
+    )
+      throw new TypeError("announceCommands must be boolean");
+    if (
+      configuration.subscriptions !== undefined &&
+      !Array.isArray(configuration.subscriptions)
+    )
+      throw new TypeError("subscriptions must be an array");
+    this.configuredSubscriptions = Array.from(
+      configuration.subscriptions ?? [],
+      copySubscription,
+    );
+    this.subscriptionRelays = this.configuredSubscriptions.flatMap(
+      ({ relays }) => [...relays],
+    );
     const roles = relayRoles(configuration);
     this.profile = profileFields(configuration.profile);
     this.inheritedLists = {
       dm:
-        configuration.dmRelays === undefined &&
-        configuration.relays === undefined,
+        configuration.dm === "inherit" ||
+        (configuration.dmRelays === undefined &&
+          configuration.relays === undefined),
       read:
         configuration.readRelays === undefined &&
         configuration.relays === undefined,
@@ -334,12 +393,6 @@ export class Client {
         (key) => new Uint8Array(key),
       ),
     };
-    if (
-      options.nip4eCompatibility !== undefined &&
-      typeof options.nip4eCompatibility !== "boolean"
-    ) {
-      throw new TypeError("nip4eCompatibility must be boolean");
-    }
     this.mode = options.mode ?? "nip17";
     const scope = protocolScope(this.mode, this.account);
     if (options.transport && options.transportOptions) {
@@ -420,9 +473,10 @@ export class Client {
         this.keySync = keySync;
         this.keys.setSynchronizer((key) => keySync.request(key));
         this.keys.onImported = () => {
-          if (this.running && this.sub) {
-            void this.sub.sync().catch((error) => this.report(error));
-          }
+          if (this.running)
+            this.subscriptions.recoverDirectMessages((error) =>
+              this.report(error),
+            );
         };
         this.metadata.onOwnEvent = async (event) => {
           if (event.kind === 4454) {
@@ -470,29 +524,26 @@ export class Client {
 
   private configurePublicInbox() {
     const options = this.options;
-    this.publicInbox = options.readRelays.length
-      ? new PublicInbox(
-          this.account,
-          this.coreStore,
-          this.transport,
-          { relays: options.readRelays, thread: options.publicInbox?.thread },
-          options.writeRelays,
-          options.reconnect,
-          () => this.publicCommandDefinitions(),
-          async (input) => {
-            const context = { active: true };
-            try {
-              await this.handlerContext.run(context, async () => {
-                for (const handler of this.publicHandlers) await handler(input);
-              });
-            } finally {
-              context.active = false;
-            }
-          },
-          (error) => this.report(error),
-          this.metadata,
-        )
-      : undefined;
+    this.publicInbox = new PublicInbox(
+      this.account,
+      this.coreStore,
+      this.transport,
+      { relays: options.readRelays, thread: options.publicInbox?.thread },
+      options.writeRelays,
+      async (input) => {
+        const context = { active: true };
+        try {
+          await this.handlerContext.run(context, async () => {
+            for (const handler of this.publicHandlers) await handler(input);
+          });
+        } finally {
+          context.active = false;
+        }
+      },
+      (error) => this.report(error),
+      this.metadata,
+      this.subscriptionRelays,
+    );
   }
 
   private refreshAttachmentOrigins() {
@@ -617,13 +668,6 @@ export class Client {
     return () => this.handlers.delete(handler);
   }
 
-  /** Receipt observer only: failures cannot change inbox state or replay business work. */
-  on(_event: "message", observer: MessageObserver): () => void {
-    this.assertOpen();
-    this.observers.add(observer);
-    return () => this.observers.delete(observer);
-  }
-
   onError(handler: ErrorHandler): () => void {
     this.errors.add(handler);
     return () => this.errors.delete(handler);
@@ -689,8 +733,6 @@ export class Client {
       if (publishMetadata || Object.values(this.inheritedLists).some(Boolean))
         await this.refreshAccountLists(true, current);
       if (!current()) return;
-      if (!this.publicInbox && this.publicKinds().length)
-        throw new TypeError("Public commands require nonempty readRelays");
       this.keySync?.start();
       await this.metadata.start();
       if (!current()) {
@@ -715,29 +757,9 @@ export class Client {
         this.pubkey,
         Date.now(),
       );
-      this.sub = new InboxSubscription({
-        transport: this.transport,
-        store: this.coreStore,
-        relays: this.options.relays,
-        filter: {
-          kinds: [1059],
-          "#p": [this.account.pubkey],
-          limit: this.options.historyLimit ?? 500,
-        },
-        reconnect: this.options.reconnect,
-        recovery: this.options.recovery,
-        recoveryBaseline: Math.floor(this.dmActivatedAt / 1000),
-        localReadWindow: true,
-        receive: (event, source, relay) =>
-          this.receive(event, source, {
-            relay,
-          }).then(() => {}),
-        error: (error) => this.report(error),
-        reconnected: () => this.flushOutbox(),
-      });
-      await this.sub.ready;
+      this.openSubscriptions(this.dmActivatedAt);
+      await this.subscriptions.ready();
       await this.intake;
-      if (current()) await this.publicInbox?.start(this.publicKinds());
       if (current()) {
         await this.flushOutbox();
         if (!current()) {
@@ -755,47 +777,136 @@ export class Client {
     }
   }
 
-  /** Verify and persist a relay event using the same asynchronous signer capabilities. */
-  receive(
+  subscribe(entry: EventSubscription): void {
+    this.assertOpen();
+    if (this.running || this.starting || this.stopping)
+      throw new Error(
+        "Configure subscriptions before starting the bot or after it stops",
+      );
+    const subscription = copySubscription(entry);
+    this.configuredSubscriptions.push(subscription);
+    this.subscriptionRelays.push(...subscription.relays);
+  }
+
+  private openSubscriptions(activatedAt: number) {
+    if (this.options.dm) {
+      this.openSubscription(
+        this.options.dmRelays,
+        {
+          kinds: [1059],
+          "#p": [this.pubkey],
+          limit: this.options.historyLimit ?? 500,
+        },
+        activatedAt,
+      );
+    }
+    for (const { relays, filters } of this.configuredSubscriptions) {
+      for (const filter of filters) this.openSubscription(relays, filter);
+    }
+  }
+
+  private openSubscription(
+    relays: readonly string[],
+    filter: Filter,
+    dmActivatedAt?: number,
+  ) {
+    if (!this.running || this.closing || !relays.length) return;
+    const generation = this.generation;
+    const dm = dmActivatedAt !== undefined;
+    this.subscriptions.open({
+      transport: this.transport,
+      store: this.coreStore,
+      relays: relayUnion([...relays]),
+      filter,
+      reconnect: this.options.reconnect,
+      directMessages: dm,
+      recovery: dm ? this.options.recovery : false,
+      recoveryBaseline: dm ? Math.floor(dmActivatedAt / 1000) : undefined,
+      localReadWindow: true,
+      receive: async (event, source, relay) => {
+        if (!this.running || this.closing || this.generation !== generation)
+          return;
+        const boundary = localReadBoundary(event);
+        const verified = signedEvent(event);
+        if (!verified || !matchFilter(filter, verified)) return;
+        if (dm) await this.receiveGiftWrap(verified, source, { relay });
+        else this.receiveSigned(verified, source, relay, boundary);
+      },
+      error: (error) => this.report(error),
+      reconnected: () => this.flushOutbox(),
+    });
+  }
+
+  async dispatch(event: Event): Promise<DispatchResult> {
+    if (!this.running || this.closing || this.dmActivatedAt === undefined)
+      throw new Error("Start the bot before dispatching events");
+    const verified = signedEvent(event);
+    if (!verified) throw new TypeError("Expected a valid signed Nostr event");
+    if (verified.kind === 1059) {
+      const result = await this.receiveGiftWrap(verified, "live");
+      return result === "stored" ? "ignored" : result;
+    }
+    return this.receiveSigned(verified, "live");
+  }
+
+  private receiveSigned(
+    event: Event,
+    source: "live" | "history",
+    relay?: string,
+    boundary?: number,
+  ): DispatchResult {
+    if ([13, 14, 15, 1059].includes(event.kind)) return "ignored";
+    return this.publicInbox.admit(event, source, relay, boundary);
+  }
+
+  /** Internal gift-wrap intake used by protocol fixtures. */
+  async receive(
     event: Event,
     source: "live" | "history",
     metadata?: IntakeMetadata,
   ): Promise<boolean> {
-    if (!this.running || this.closing) return Promise.resolve(false);
-    this.assertOpen();
+    if (!this.running || this.closing || event.kind !== 1059) return false;
+    const result = await this.receiveGiftWrap(
+      structuredClone(event),
+      source,
+      metadata,
+    );
+    return result === "queued" || result === "stored";
+  }
+
+  private receiveGiftWrap(
+    event: Event,
+    source: "live" | "history",
+    metadata?: IntakeMetadata,
+  ): Promise<DispatchResult | "stored"> {
     const generation = this.generation;
     const current = () =>
       this.running && this.generation === generation && !this.closing;
-    if ([1, 1111].includes(event.kind)) {
-      return Promise.resolve().then(() =>
-        current()
-          ? (this.publicInbox?.receive(event, source, metadata?.relay) ?? false)
-          : false,
-      );
-    }
     const snapshot = metadata
       ? {
           relay: metadata.relay,
         }
       : undefined;
     // Preserve wire intake order; stop fences any decryption that was not yet admitted.
-    const task = this.intake.then(async () => {
-      if (!current()) return false;
-      try {
-        const decoded = await unwrapAsync(
-          event,
-          this.account,
-          this.protocol.envelope,
-          current,
-        );
-        return current() && decoded
-          ? this.accept(decoded, source, snapshot)
-          : false;
-      } catch (error) {
-        if (!current()) return false;
-        throw error;
-      }
-    });
+    const task = this.intake.then(
+      async (): Promise<DispatchResult | "stored"> => {
+        if (!current()) return "ignored";
+        try {
+          const decoded = await unwrapAsync(
+            event,
+            this.account,
+            this.protocol.envelope,
+            current,
+          );
+          return current() && decoded
+            ? this.accept(decoded, source, snapshot)
+            : "ignored";
+        } catch (error) {
+          if (!current()) return "ignored";
+          throw error;
+        }
+      },
+    );
     this.intake = task.then(
       () => {},
       () => {},
@@ -807,7 +918,7 @@ export class Client {
     decoded: DecodedEnvelope,
     source: "live" | "history",
     metadata?: IntakeMetadata,
-  ): boolean {
+  ): DispatchResult | "stored" {
     const r = decoded.rumor,
       own = r.pubkey === this.account.pubkey;
     // Classification uses only authenticated rumor time; relay/history labels and
@@ -816,16 +927,13 @@ export class Client {
       this.dmActivatedAt === undefined ||
       !createdAtOrAfter(r, this.dmActivatedAt)
     )
-      return false;
+      return "ignored";
     const conversation = own
       ? r.tags.find((tag) => tag[0] === "p")?.[1]
       : r.pubkey;
-    if (
-      !conversation ||
-      (r.kind === 15 && !parseAttachment(r)) ||
-      (!own && !this.coreStore.claimInput(r.id))
-    )
-      return false;
+    if (!conversation || (r.kind === 15 && !parseAttachment(r)))
+      return "ignored";
+    if (!own && !this.coreStore.claimInput(r.id)) return "duplicate";
     const replyTo = replyTarget(r);
     const message: Message = {
       id: r.id,
@@ -845,14 +953,14 @@ export class Client {
     };
     if (!own) {
       this.enqueue(message, decoded);
-      return true;
+      return "queued";
     }
     let inserted = false;
     this.coreStore.transaction(() => {
       this.protocol.remember(decoded, this.coreStore);
       inserted = this.coreStore.insert(message);
     });
-    return inserted;
+    return inserted ? "stored" : "duplicate";
   }
 
   private enqueue(message: Message, decoded: DecodedEnvelope) {
@@ -868,15 +976,6 @@ export class Client {
             this.coreStore.insert(message, "processing");
           });
           admitted = true;
-          for (const observer of this.observers) {
-            try {
-              void Promise.resolve(observer(structuredClone(message))).catch(
-                (error) => this.report(error, structuredClone(message)),
-              );
-            } catch (error) {
-              this.report(error, structuredClone(message));
-            }
-          }
         };
         const context = { active: true };
         try {
@@ -919,7 +1018,7 @@ export class Client {
   async idle() {
     this.assertOutsideHandler("idle()");
     await this.drainInbox();
-    await this.publicInbox?.idle();
+    await this.publicInbox.idle();
   }
 
   private async drainInbox() {
@@ -991,13 +1090,12 @@ export class Client {
 
   private quiesce(): Promise<void> {
     this.running = false;
+    this.dmActivatedAt = undefined;
     this.generation++;
     this.keySync?.stop();
     clearTimeout(this.rotationTimer);
     this.rotationTimer = undefined;
-    this.sub?.close();
-    this.sub = undefined;
-    this.publicInbox?.stop();
+    this.subscriptions.close();
     // Cancel an initial metadata read before waiting for startup to finish.
     const metadata = this.metadata.stop();
     void metadata.catch(() => {});
@@ -1006,7 +1104,7 @@ export class Client {
 
   private async drainStop(metadata: Promise<void>) {
     await this.drainInbox();
-    await this.publicInbox?.idle();
+    await this.publicInbox.idle();
     await Promise.allSettled(this.publications);
     if (this.flushing) {
       await this.flushing.catch(() => {});
@@ -1081,10 +1179,10 @@ export class Client {
 
   async syncHistory() {
     this.assertOpen();
-    if (!this.sub || !this.running) {
+    if (!this.running || this.dmActivatedAt === undefined) {
       throw new Error("Start the client before synchronizing history");
     }
-    return this.sub.sync();
+    return this.subscriptions.syncHistory();
   }
 
   history(
@@ -1100,7 +1198,7 @@ export class Client {
     return page;
   }
 
-  withAttachment(message: Message): Message {
+  private withAttachment(message: Message): Message {
     const { id, rumor, conversation } = message;
     const file = this.attachments.attachment(
       rumor,
@@ -1128,10 +1226,7 @@ export class Client {
     }
     if (!snapshot || typeof snapshot !== "object")
       throw new TypeError("Expected an input event, not an ID");
-    if (snapshot.kind === 1 || snapshot.kind === 1111) {
-      if (!this.publicInbox) throw new Error("Public inbox is not configured");
-      return this.publicInbox.target(snapshot as Event);
-    }
+    if ("sig" in snapshot) return this.publicInbox.target(snapshot as Event);
     if (
       (snapshot.kind !== 14 && snapshot.kind !== 15) ||
       "sig" in snapshot ||
@@ -1219,7 +1314,6 @@ export class Client {
     options: ReplyFileOptions = {},
   ): Promise<SendResult> {
     this.assertOpen();
-    if (!this.publicInbox) throw new Error("Public inbox is not configured");
     const { mimeType } = options;
     const bytes = snapshotFile(data);
     return this.publicInbox.replyFile(target, async () => {
@@ -1240,17 +1334,6 @@ export class Client {
       : this.threadPublic(target, options);
   }
 
-  private publicKinds() {
-    return [
-      ...new Set(
-        this.publicCommandDefinitions().flatMap((definition) =>
-          (definition.scopes ?? [])
-            .filter((scope) => scope === "kind:1" || scope === "kind:1111")
-            .map((scope) => Number(scope.slice(5))),
-        ),
-      ),
-    ];
-  }
   handlePublic(handler: (input: PublicInput) => Promise<void>) {
     this.publicHandlers.add(handler);
     return () => {
@@ -1259,12 +1342,10 @@ export class Client {
   }
   replyPublic(input: PublicInput, text: string) {
     this.assertOpen();
-    if (!this.publicInbox) throw new Error("Public inbox is not configured");
     return this.publicInbox.reply(input, text);
   }
   threadPublic(input: PublicInput, options?: ThreadOptions) {
     this.assertOpen();
-    if (!this.publicInbox) throw new Error("Public inbox is not configured");
     return this.publicInbox.thread(input, options);
   }
   getPublicSession<T>(key: string) {
@@ -1314,15 +1395,9 @@ export class Client {
     definition: CommandDefinition,
   ): CommandRegistration {
     this.assertOpen();
-    this.managesCommandCatalog = true;
+    if (this.options.announceCommands !== false)
+      this.managesCommandCatalog = true;
     const snapshot = validateCommandDefinition(definition);
-    if (
-      snapshot.scopes?.some(
-        (scope) => scope === "kind:1" || scope === "kind:1111",
-      ) &&
-      !this.publicInbox
-    )
-      throw new TypeError("Public commands require nonempty readRelays");
     const old = this.commandDefinitions.get(snapshot.id);
     if (old && JSON.stringify(old.definition) !== JSON.stringify(snapshot))
       throw new TypeError("Conflicting command coordinate");
@@ -1355,6 +1430,7 @@ export class Client {
   /** Claim the bot-owned command catalog, including an intentionally empty registry. */
   manageCommands(): void {
     this.assertOpen();
+    if (this.options.announceCommands === false) return;
     this.managesCommandCatalog = true;
     this.scheduleCommandSync();
   }
@@ -1370,7 +1446,13 @@ export class Client {
   }
 
   private scheduleCommandSync() {
-    if (!this.running || this.closing || this.commandSyncScheduled) return;
+    if (
+      !this.managesCommandCatalog ||
+      !this.running ||
+      this.closing ||
+      this.commandSyncScheduled
+    )
+      return;
     this.commandSyncScheduled = true;
     queueMicrotask(() => {
       this.commandSyncScheduled = false;
@@ -1382,6 +1464,10 @@ export class Client {
   /** Synchronize public definitions and NIP-09 withdrawals on write relays. */
   syncCommands(): Promise<CommandSyncResult> {
     this.assertOpen();
+    if (this.options.announceCommands === false)
+      return Promise.reject(
+        new Error("Command catalog management is disabled"),
+      );
     this.managesCommandCatalog = true;
     if (this.synchronizing) return this.synchronizing;
     const generation = this.generation;
@@ -1411,9 +1497,15 @@ export class Client {
         for (const id of removals)
           if (!this.commandDefinitions.has(id)) this.revokedCommands.delete(id);
         if (this.commandRevision === revision) {
-          if (this.running && this.sub)
-            await this.publicInbox?.start(this.publicKinds());
-          // Registration can change while the new public subscription waits for EOSE.
+          if (!active()) throw new Error("Command synchronization canceled");
+          if (
+            this.running &&
+            !this.starting &&
+            this.options.reconnect === false
+          ) {
+            const reopened = await this.subscriptions.reopenPublic();
+            if (reopened && active()) await this.publicInbox.flush();
+          }
           if (!active()) throw new Error("Command synchronization canceled");
           if (this.commandRevision !== revision) continue;
           this.syncedCommandRevision = revision;
@@ -1660,6 +1752,8 @@ export class Client {
 
   async publishCommand(definition: CommandDefinition) {
     this.assertOpen();
+    if (this.options.announceCommands === false)
+      throw new Error("Command catalog management is disabled");
     this.managesCommandCatalog = true;
     const snapshot = validateCommandDefinition(definition),
       old = this.commandDefinitions.get(snapshot.id);
@@ -1692,6 +1786,8 @@ export class Client {
 
   async revokeCommand(id: string) {
     this.assertOpen();
+    if (this.options.announceCommands === false)
+      throw new Error("Command catalog management is disabled");
     this.managesCommandCatalog = true;
     if (typeof id !== "string") throw new TypeError("Invalid command ID");
     this.commandDefinitions.delete(id);
@@ -1808,7 +1904,6 @@ export class Client {
     reaction?: string,
   ): Promise<SendResult> {
     this.assertOpen();
-    if (!this.publicInbox) throw new Error("Public inbox is not configured");
     return this.publicInbox.react(input, reaction);
   }
 
@@ -1887,29 +1982,39 @@ export class Client {
     if (this.flushing) {
       return this.flushing.catch(() => {}).then(() => this.flushOutbox());
     }
-    this.flushing = (async () => {
-      const pending = this.coreStore.outbox();
-      if (pending.length) {
-        await this.protocol.prepare();
-      }
-      const errors: unknown[] = [];
-      for (const item of pending) {
-        try {
-          for (const envelope of item.events) {
-            await this.transport.publish(envelope.relays, envelope.event);
-          }
-          this.coreStore.ack(item.id);
-        } catch (error) {
-          errors.push(error);
-        }
-      }
-      if (errors.length) {
+    const task = (async () => {
+      const results = await Promise.allSettled([
+        this.flushDmOutbox(),
+        this.publicInbox.flush(),
+      ]);
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1)
         throw new AggregateError(errors, "Some outbox messages remain pending");
-      }
-      await this.publicInbox?.flush();
     })().finally(() => {
       this.flushing = undefined;
     });
-    return this.flushing;
+    this.flushing = task;
+    return task;
+  }
+
+  private async flushDmOutbox() {
+    const pending = this.coreStore.outbox();
+    if (pending.length) await this.protocol.prepare();
+    const errors: unknown[] = [];
+    for (const item of pending) {
+      try {
+        for (const envelope of item.events) {
+          await this.transport.publish(envelope.relays, envelope.event);
+        }
+        this.coreStore.ack(item.id);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length)
+      throw new AggregateError(errors, "Some outbox messages remain pending");
   }
 }

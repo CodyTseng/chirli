@@ -812,13 +812,12 @@ test("startup inherits verified account lists and skips unchanged announcements 
     assert.ok(
       subscriptions.some(
         ({ relay, kinds }) =>
-          new URL(relay).href === dm && kinds?.includes(1059),
+          new URL(relay).href === dm && kinds?.includes(10050),
       ),
     );
     assert.ok(
-      subscriptions.some(
-        ({ relay, kinds }) =>
-          new URL(relay).href === read && kinds?.includes(1111),
+      !subscriptions.some(({ kinds }) =>
+        kinds?.some((kind) => [1, 1111, 1059].includes(kind)),
       ),
     );
     assert.deepEqual(announces(), []);
@@ -837,9 +836,8 @@ test("startup inherits verified account lists and skips unchanged announcements 
       [dm],
     );
     assert.ok(
-      subscriptions.some(
-        ({ relay, kinds }) =>
-          new URL(relay).href === write && kinds?.includes(1111),
+      !subscriptions.some(({ kinds }) =>
+        kinds?.some((kind) => [1, 1111, 1059].includes(kind)),
       ),
     );
     assert.deepEqual(announces(), []);

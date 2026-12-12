@@ -178,7 +178,6 @@ test("standard intake rejects signatures, authors, rumor hashes and recipients b
   const client = new Client({
     ...options(receiver),
     mode: "nip17",
-    nip4eCompatibility: false,
     transport,
   });
   try {
@@ -213,7 +212,6 @@ test("identity-key discovery authenticates NIP-4E and uses own DM relay fallback
     ...options(identity),
     mode: "nip17",
     metadataCache: false,
-    nip4eCompatibility: false,
     transport,
   });
   const list = (author: Identity, tags: string[][], time = 10) =>
@@ -389,12 +387,10 @@ test("standard publication uses advertised recipient relays, never discovery fal
   const alice = new Client({
     ...options(a, [discovery.url]),
     mode: "nip17",
-    nip4eCompatibility: false,
   });
   const bob = new Client({
     ...options(b, [inbox.url]),
     mode: "nip17",
-    nip4eCompatibility: false,
   });
   try {
     await alice.announce();

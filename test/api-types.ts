@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   allowlist,
-  requestTiming,
   Bot,
   type BotOptions,
   type BotCommandDefinition,
@@ -22,6 +21,15 @@ function configurations(
   void new Bot(options);
   // @ts-expect-error Startup handles account announcements.
   void new Bot(options).announce();
+  // @ts-expect-error Both messaging modes announce their encryption key.
+  void new Bot({ signer, nip4eCompatibility: false });
+  // @ts-expect-error Use middleware or handlers to observe input.
+  new Bot(options).observe(() => {});
+  void new Bot({ signer, dmRelays: ["wss://inbox.example"], dm: true });
+  // @ts-expect-error DM intake requires an explicit relay list.
+  void new Bot({ signer, dm: true });
+  // @ts-expect-error The inherited inbox also requires explicit fallback relays.
+  void new Bot({ signer, dm: "inherit", relays: ["wss://inbox.example"] });
   void new Bot({ signer, transportOptions: { eoseTimeoutMs: 25000 } });
   void new Bot({ signer, mode: "nip4e", keyRotation: { intervalMs: 1000 } });
   // @ts-expect-error Replacing internal persistence is not supported.
@@ -219,14 +227,6 @@ void commandNamesOnly;
 function officialComponents(signer: Signer) {
   const bot = new Bot<{ count: number }>({ signer });
   bot.use(allowlist([]));
-  bot.use(
-    requestTiming({
-      onTiming: (metric) => {
-        const status: "success" | "failure" = metric.outcome;
-        void status;
-      },
-    }),
-  );
   // @ts-expect-error Configure sender authorization through bot.use(allowlist(...)).
   void new Bot({ signer, inboundPolicy: () => true });
   // @ts-expect-error Configure sender authorization through bot.use(allowlist(...)).

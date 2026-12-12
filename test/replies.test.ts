@@ -26,6 +26,8 @@ for (const mode of ["nip17", "nip4e"] as const) {
     const sender = new Bot({
       signer: senderSigner,
       mode,
+      dm: true,
+      dmRelays: relays,
       relays,
       database: ":memory:",
       transport: senderWire,
@@ -33,6 +35,8 @@ for (const mode of ["nip17", "nip4e"] as const) {
     const bot = new Bot({
       signer: botSigner,
       mode,
+      dm: true,
+      dmRelays: relays,
       relays,
       database: ":memory:",
       transport: botWire,
@@ -135,6 +139,8 @@ test("recorded live replies resolve by ID on Bot; a handler can explicitly const
   const bot = new Bot({
     signer,
     transport,
+    dm: true,
+    dmRelays: ["wss://reply.invalid"],
     relays: ["wss://reply.invalid"],
     database: ":memory:",
   });
@@ -162,11 +168,10 @@ test("recorded live replies resolve by ID on Bot; a handler can explicitly const
     );
     for (const message of [original, reply]) {
       assert.equal(
-        await bot.receive(
+        await bot.dispatch(
           await wrap(message, peer, bot.pubkey, bot.pubkey, standardEnvelope),
-          "live",
         ),
-        true,
+        "queued",
       );
     }
     await bot.idle();
@@ -205,9 +210,8 @@ test("recorded live replies resolve by ID on Bot; a handler can explicitly const
       undefined,
       original.id,
     );
-    await bot.receive(
+    await bot.dispatch(
       await wrap(unrelated, other, bot.pubkey, bot.pubkey, standardEnvelope),
-      "live",
     );
     await bot.idle();
     assert.deepEqual(

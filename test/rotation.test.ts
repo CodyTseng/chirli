@@ -273,11 +273,9 @@ test("new default is identity-key, split opt-in generates a separate persistent 
     );
   const split = new Client({
     ...options(identity, relay, "nip4e"),
-    nip4eCompatibility: false,
   });
   try {
     assert.notEqual(split.encryptionKeys().currentPublicKey, identity.pubkey);
-    assert.equal(split.nip4eCompatibility, true);
   } finally {
     await split.close();
   }

@@ -1,12 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { npubEncode } from "nostr-tools/nip19";
-import { matchFilter, type Event, type Filter } from "nostr-tools";
+import {
+  getPublicKey,
+  matchFilter,
+  type Event,
+  type Filter,
+} from "nostr-tools";
 import {
   Bot,
   nsecSigner,
   generateSecretKey,
   allowlist,
+  type BotOptions,
   type Input,
   type Transport,
 } from "../src/index.js";
@@ -21,6 +27,7 @@ import {
   threadStructure,
   commentReply,
 } from "../src/public-thread.js";
+import { relayFrames } from "./relay-frames.js";
 import { MemoryRelay } from "../examples/_support.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,7 +66,14 @@ function graph(events: Event[], overrides: Partial<Transport> = {}) {
   };
   return { transport, queries };
 }
-function setup(extra: Record<string, unknown> = {}) {
+function setup(
+  extra: Partial<
+    Pick<
+      BotOptions,
+      "transport" | "writeRelays" | "discoveryRelays" | "readRelays"
+    >
+  > = {},
+) {
   const network = new MemoryRelay(),
     base = network.transport(),
     published: Event[] = [];
@@ -70,15 +84,34 @@ function setup(extra: Record<string, unknown> = {}) {
       await base.publish(relays, event);
     },
   };
+  const frames = relayFrames(
+    (extra.transport as Transport | undefined) ?? transport,
+  );
+  const secret = generateSecretKey();
+  const pubkey = getPublicKey(secret);
   const bot = new Bot({
-    signer: nsecSigner(generateSecretKey()),
+    signer: nsecSigner(secret),
     database: ":memory:",
+    dm: true,
+    dmRelays: urls,
     relays: urls,
-    transport,
     readRelays: urls,
     ...extra,
+    transport: frames.transport,
   });
-  return { bot, published, transport };
+  bot.subscribe({
+    relays: extra.readRelays ?? urls,
+    filters: [
+      { kinds: [1, 1111], "#p": [pubkey] },
+      { kinds: [1111], "#P": [pubkey] },
+    ],
+  });
+  return {
+    bot,
+    published,
+    transport: frames.transport,
+    deliver: frames.deliver,
+  };
 }
 
 test("one command and input API receives kind 14, 1 and 1111; replies preserve privacy and NIP-22 root/parent", async () => {
@@ -96,17 +129,15 @@ test("one command and input API receives kind 14, 1 and 1111; replies preserve p
   try {
     await bot.start();
     const dm = rumor(author.pubkey, bot.pubkey, "/ping");
-    await bot.receive(
+    await bot.dispatch(
       await wrap(dm, author, bot.pubkey, bot.pubkey, standardEnvelope),
-      "live",
-      { relay: urls[0] },
     );
     await bot.idle();
     const root = await note(`/ping@nostr:${npubEncode(bot.pubkey)}`);
-    assert.equal(await bot.receive(root, "live", { relay: urls[0] }), true);
+    assert.equal(await bot.dispatch(root), "queued");
     await bot.idle();
     const child = await comment(root, root, `/ping@${npubEncode(bot.pubkey)}`);
-    assert.equal(await bot.receive(child, "live", { relay: urls[1] }), true);
+    assert.equal(await bot.dispatch(child), "queued");
     await bot.idle();
     assert.deepEqual(errors, []);
     assert.deepEqual(
@@ -177,7 +208,7 @@ test("public replies merge p/P recipients' read relays with write and source rel
       if (fail && relays.includes(write)) throw new Error("no write ACK");
     },
   });
-  const { bot } = setup({
+  const { bot, deliver } = setup({
     transport,
     writeRelays: [write],
     discoveryRelays: [discovery],
@@ -197,7 +228,7 @@ test("public replies merge p/P recipients' read relays with write and source rel
     );
     childTemplate.tags.push(["p", bot.pubkey]);
     const child = await other.sign(childTemplate);
-    assert.equal(await bot.receive(child, "live", { relay: source }), true);
+    deliver(source, child);
     await bot.idle();
     assert.deepEqual(queries, [
       { relays: [discovery], authors: [author.pubkey, other.pubkey] },
@@ -235,6 +266,11 @@ test("a recipient ACK cannot complete a public retry, and discovered loopback al
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
+    dm: true,
+    dmRelays: [write.url],
+    subscriptions: [
+      { relays: [write.url, read.url], filters: [{ kinds: [1, 1111] }] },
+    ],
     relays: [write.url],
     readRelays: [write.url, read.url],
   });
@@ -275,7 +311,7 @@ test("a recipient ACK cannot complete a public retry, and discovered loopback al
 });
 
 test("explicit scopes, verified source, target and allowlist gate public handlers", async () => {
-  const { bot } = setup();
+  const { bot, deliver } = setup();
   let calls = 0,
     middleware = 0,
     fallback = 0;
@@ -301,7 +337,7 @@ test("explicit scopes, verified source, target and allowlist gate public handler
       await note(`/private@${qualifier}`),
       await note(`Hello nostr:${qualifier}`, [["p", other.pubkey]]),
     ])
-      assert.equal(await bot.receive(event, "live", { relay: urls[0] }), false);
+      deliver(urls[0], event);
     for (const event of [
       await note(" /ping", [["p", bot.pubkey]]),
       await note("ordinary reply", [["p", bot.pubkey]]),
@@ -312,40 +348,26 @@ test("explicit scopes, verified source, target and allowlist gate public handler
         ["p", other.pubkey],
       ]),
     ])
-      assert.equal(await bot.receive(event, "live", { relay: urls[0] }), true);
+      assert.equal(await bot.dispatch(event), "queued");
     const valid = await note(`/ping@${qualifier}`);
-    assert.equal(
-      await bot.receive({ ...valid, sig: "0".repeat(128) }, "live", {
-        relay: urls[0],
-      }),
-      false,
+    await assert.rejects(
+      bot.dispatch({ ...valid, sig: "0".repeat(128) }),
+      /valid signed/,
     );
-    assert.equal(
-      await bot.receive(valid, "live", { relay: "ws://untrusted.invalid" }),
-      false,
-    );
-    assert.equal(await bot.receive(valid, "live"), false);
+    deliver("ws://untrusted.invalid", valid);
     const forbidden = await other.sign({
       kind: 1,
       created_at: 1,
       tags: [["p", bot.pubkey]],
       content: "/ping",
     });
-    assert.equal(
-      await bot.receive(forbidden, "live", { relay: urls[0] }),
-      true,
-    );
+    assert.equal(await bot.dispatch(forbidden), "queued");
     await bot.idle();
+    assert.equal(await bot.dispatch(forbidden), "duplicate");
+    assert.equal(await bot.dispatch(valid), "queued");
     assert.equal(
-      await bot.receive(forbidden, "live", { relay: urls[1] }),
-      false,
-    );
-    assert.equal(await bot.receive(valid, "live", { relay: urls[0] }), true);
-    assert.equal(
-      await bot.receive(await note("/ping", [["p", bot.pubkey]]), "live", {
-        relay: urls[0],
-      }),
-      true,
+      await bot.dispatch(await note("/ping", [["p", bot.pubkey]])),
+      "queued",
     );
     await bot.idle();
     assert.equal(calls, 2);
@@ -357,7 +379,7 @@ test("explicit scopes, verified source, target and allowlist gate public handler
   }
 });
 test("the public inbox delivers p-tagged posts and comments to handle without commands", async () => {
-  const { bot, published, transport } = setup();
+  const { bot, published, transport, deliver } = setup();
   const received: string[] = [];
   bot.handle(async (ctx) => {
     received.push(ctx.input.id);
@@ -375,22 +397,18 @@ test("the public inbox delivers p-tagged posts and comments to handle without co
     template.tags.push(...tags);
     const child = await author.sign(template);
     const history = await note("Earlier public post", tags);
-    const source = { relay: urls[0] };
     for (const event of [
       await note("Tagged someone else", [["p", other.pubkey]]),
       await note(`Hi nostr:${npubEncode(bot.pubkey)}`),
       { ...root, sig: "0".repeat(128) },
     ])
-      assert.equal(await bot.receive(event, "live", source), false);
-    assert.equal(
-      await bot.receive(root, "live", { relay: "ws://untrusted.invalid" }),
-      false,
-    );
-    assert.equal(await bot.receive(history, "history", source), true);
-    assert.equal(await bot.receive(history, "live", source), false);
+      deliver(urls[0], event);
+    deliver("ws://untrusted.invalid", root);
+    deliver(urls[0], history, "history");
+    assert.equal(await bot.dispatch(history), "duplicate");
     await transport.publish([urls[0]], root);
     await transport.publish([urls[0]], child);
-    assert.equal(await bot.receive(root, "live", { relay: urls[1] }), false);
+    assert.equal(await bot.dispatch(root), "duplicate");
     await bot.idle();
     assert.deepEqual(received, [root.id, child.id]);
     assert.ok(!published.some((event) => event.kind === 31992));
@@ -414,12 +432,16 @@ test("public replay and replicas deduplicate durably across stop/start and reope
     database = join(directory, "test.sqlite"),
     signer = nsecSigner(generateSecretKey()),
     network = new MemoryRelay();
+  const wire = network.transport();
   let calls = 0;
   const make = () =>
     new Bot<{ count: number }>({
       signer,
       database,
       transport: network.transport(),
+      dm: true,
+      dmRelays: urls,
+      subscriptions: [{ relays: urls, filters: [{ kinds: [1, 1111] }] }],
       relays: urls,
       readRelays: urls,
     });
@@ -438,25 +460,25 @@ test("public replay and replicas deduplicate durably across stop/start and reope
   let bot = make();
   register(bot);
   try {
+    const old = await note("historical", [["p", await signer.getPublicKey()]]);
+    await wire.publish(urls, old);
     await bot.start();
     await bot.setSession(author.pubkey, { count: 99 });
-    const old = await note(`/ping@${npubEncode(bot.pubkey)}`);
-    assert.equal(await bot.receive(old, "history", { relay: urls[0] }), true);
-    assert.equal(await bot.receive(old, "live", { relay: urls[1] }), false);
+    assert.equal(await bot.dispatch(old), "duplicate");
     const live = await note("/ping", [["p", bot.pubkey]]);
-    assert.equal(await bot.receive(live, "live", { relay: urls[0] }), true);
-    assert.equal(await bot.receive(live, "live", { relay: urls[1] }), false);
+    assert.equal(await bot.dispatch(live), "queued");
+    assert.equal(await bot.dispatch(live), "duplicate");
     await bot.idle();
     assert.equal(calls, 1);
     assert.deepEqual(await bot.getSession(author.pubkey), { count: 99 });
     await bot.stop();
     await bot.start();
-    assert.equal(await bot.receive(live, "live", { relay: urls[0] }), false);
+    assert.equal(await bot.dispatch(live), "duplicate");
     await bot.close();
     bot = make();
     register(bot);
     await bot.start();
-    assert.equal(await bot.receive(live, "live", { relay: urls[0] }), false);
+    assert.equal(await bot.dispatch(live), "duplicate");
     await bot.idle();
     assert.equal(calls, 1);
   } finally {
@@ -464,7 +486,7 @@ test("public replay and replicas deduplicate durably across stop/start and reope
     await rm(directory, { recursive: true, force: true });
   }
 });
-test("explicit scopes require supported, distinct kinds; public scopes require read relays", async () => {
+test("explicit scopes require supported, distinct kinds and can be registered without read relays", async () => {
   const { bot } = setup();
   try {
     for (const scopes of [
@@ -488,16 +510,23 @@ test("explicit scopes require supported, distinct kinds; public scopes require r
   const privateBot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
+    dm: true,
+    dmRelays: urls,
     relays: urls,
     readRelays: [],
     transport: graph([]).transport,
   });
   privateBot.command({ command: "ping" }, () => {});
-  await assert.rejects(privateBot.start(), /readRelays/);
+  await privateBot.start();
+  assert.deepEqual(privateBot.getCommandDefinitions()[0]?.scopes, [
+    "kind:14",
+    "kind:1",
+    "kind:1111",
+  ]);
   await privateBot.close();
 });
 
-test("public input follows readRelays, and NIP-65 advertises those same relays", async () => {
+test("public input can use the same relays that NIP-65 advertises for reading", async () => {
   const { createLocalRelay } = await import("../examples/_relay.js");
   const { WebSocketTransport } = await import("../src/index.js");
   const read = await createLocalRelay(),
@@ -506,6 +535,8 @@ test("public input follows readRelays, and NIP-65 advertises those same relays",
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
+    dm: true,
+    subscriptions: [{ relays: [read.url], filters: [{ kinds: [1, 1111] }] }],
     dmRelays: [write.url],
     writeRelays: [write.url],
     readRelays: [read.url],
@@ -690,6 +721,8 @@ test("loopback replicas reconnect without replaying old public commands or dupli
     bot = new Bot({
       signer: nsecSigner(generateSecretKey()),
       database: ":memory:",
+      dm: true,
+      subscriptions: [{ relays: relays, filters: [{ kinds: [1, 1111] }] }],
       dmRelays: relays,
       readRelays: relays,
       writeRelays: relays,
@@ -711,7 +744,9 @@ test("loopback replicas reconnect without replaying old public commands or dupli
   });
   try {
     await bot.start();
-    const event = await note(`/ping@nostr:${npubEncode(bot.pubkey)}`);
+    const event = await note(`/ping@nostr:${npubEncode(bot.pubkey)}`, [
+      ["p", bot.pubkey],
+    ]);
     await publisher.publish(relays, event);
     await until(() => calls === 1);
     await bot.idle();
@@ -756,10 +791,10 @@ test("failed public processing is not replayed; outgoing reply retries retain th
   try {
     await bot.start();
     const event = await note("/ping", [["p", bot.pubkey]]);
-    assert.equal(await bot.receive(event, "live", { relay: urls[0] }), true);
+    assert.equal(await bot.dispatch(event), "queued");
     await bot.idle();
     assert.equal(calls, 1);
-    assert.equal(await bot.receive(event, "live", { relay: urls[1] }), false);
+    assert.equal(await bot.dispatch(event), "duplicate");
     const replies = () => published.filter((event) => event.kind === 1111);
     const original = replies()[0];
     assert.ok(original);
@@ -792,10 +827,10 @@ test("middleware mutation cannot rewrite authenticated public routing; a failing
   try {
     await bot.start();
     const event = await note("/ping", [["p", bot.pubkey]]);
-    assert.equal(await bot.receive(event, "live", { relay: urls[0] }), true);
+    assert.equal(await bot.dispatch(event), "queued");
     await bot.idle();
     assert.equal(calls, 1);
-    assert.equal(await bot.receive(event, "live", { relay: urls[1] }), false);
+    assert.equal(await bot.dispatch(event), "duplicate");
     await bot.stop();
     await bot.start();
     assert.equal(calls, 1);
@@ -860,14 +895,7 @@ test("public journal write failures neither lose admission nor forget an ACKed e
       return true;
     },
   };
-  const identity = localNip17Identity(),
-    definition = {
-      id: "ping",
-      command: "ping",
-      title: "Ping",
-      description: "Ping",
-      scopes: ["kind:1"],
-    };
+  const identity = localNip17Identity();
   const inbox = new PublicInbox(
     identity,
     store as never,
@@ -878,20 +906,17 @@ test("public journal write failures neither lose admission nor forget an ACKed e
     }).transport,
     { relays: urls },
     urls,
-    false,
-    () => [definition],
     async () => {
       calls++;
     },
     () => {},
   );
   try {
-    await inbox.start([1]);
     const event = await note("/ping", [["p", identity.pubkey]]);
-    assert.throws(() => inbox.receive(event, "live", urls[0]), /disk/);
+    assert.throws(() => inbox.admit(event, "live", urls[0]), /disk/);
     assert.equal(calls, 0);
     failClaim = false;
-    assert.equal(inbox.receive(event, "live", urls[0]), true);
+    assert.equal(inbox.admit(event, "live", urls[0]), "queued");
     await inbox.idle();
     assert.equal(calls, 1);
     // Reply insertion succeeds, then the ACK checkpoint fails. Retrying must keep the signed ID.
@@ -906,7 +931,6 @@ test("public journal write failures neither lose admission nor forget an ACKed e
     assert.equal(publications.length, 2);
     assert.equal(publications[0].id, publications[1].id);
   } finally {
-    inbox.stop();
     await inbox.idle();
   }
 });
@@ -920,6 +944,7 @@ test("public middleware exceptions report operational failure without escaping r
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
     transport: network.transport(),
+    subscriptions: [{ relays: urls, filters: [{ kinds: [1] }] }],
     relays: urls,
     readRelays: urls,
   });

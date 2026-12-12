@@ -31,7 +31,7 @@ The GitHub checkout contains live and offline examples. To explore without exter
 
 ## Build your own bot
 
-Once the first release is available on npm, install Chirli in your project.
+Install Chirli in your project.
 
 ```sh
 npm install chirli
@@ -47,6 +47,8 @@ import { Bot, nsecSigner } from "chirli";
 const signer = nsecSigner(process.env.CHIRLI_NSEC!);
 const bot = new Bot({
   signer,
+  dm: true,
+  dmRelays: ["wss://inbox.example"],
   database: "./chirli.sqlite",
 });
 
@@ -67,7 +69,19 @@ try {
 }
 ```
 
-Register the complete command set before starting. `bot.start()` resolves the signer, publishes account and inbox metadata, synchronizes commands on write relays, and opens the inbox.
+Register each command explicitly with `bot.command(definition, handler)`. Then call `await bot.start()` to synchronize the registered definitions on `writeRelays`, publishing new or changed definitions as kind `31992`.
+
+### Choose how events reach the Bot
+
+| Input | Setup |
+| --- | --- |
+| Private messages from relays | Set `dm: true` and supply `dmRelays`. Use `dm: "inherit"` to prefer the account’s verified inbox announcement, with `dmRelays` as the fallback. |
+| Public events from relays | Set `subscriptions` or call `bot.subscribe({ relays, filters })` before starting. There are no default event filters. |
+| Events your application already received | After startup, call `await bot.dispatch(event)` with the complete signed event. |
+
+`readRelays` configures public thread lookups and the account’s advertised read relays. Use `subscriptions` to choose where to listen.
+
+Startup publishes account metadata and, by default, reconciles the account’s command catalog. For a listener or a second process that shares an account, set `announceCommands: false` to leave the catalog alone. Local command handlers still work. [Subscription and dispatch API](docs/API.md#subscriptions-and-direct-intake) · [Command catalog ownership](docs/NIP-CD.md#automatic-startup-reconciliation)
 
 ### Use a remote signer
 
@@ -81,7 +95,7 @@ const signer = bunkerSigner(bunkerUri, {
 });
 ```
 
-Pass this signer to `new Bot({ signer })`. After startup, `bot.pubkey` gives you the account key. Approve requests in the signer or configure its permissions ahead of time. See [remote signers](docs/SIGNERS.md#remote-bunker).
+Pass this signer in the same Bot configuration. After startup, `bot.pubkey` gives you the account key. Approve requests in the signer or configure its permissions ahead of time. See [remote signers](docs/SIGNERS.md#remote-bunker).
 
 ## Handle ordinary messages
 
@@ -99,7 +113,7 @@ bot.onError((error, message) => {
 
 Handlers run serially within a conversation and concurrently across conversations. An eligible authenticated input is claimed durably by its canonical ID before middleware. A failure is reported but does not cause a second attempt, even after reconnect or restart. Live and recovered incoming DMs created since first activation follow the same processing path. Eligible outgoing self copies can still populate history. [Event processing flow](docs/API.md#event-processing-flow)
 
-`observe(observer)` monitors newly admitted DMs saved to local conversation history; it does not control processing. Register handlers before `start()`.
+Register handlers before `start()`. Use `bot.use()` for shared logic such as counting or timing inputs across commands and the fallback.
 
 To reference the current DM in a reply, pass `ctx.input.id` as `replyTo`:
 
@@ -130,6 +144,8 @@ History is local and paginated. Pass `page.nextCursor` to retrieve older rows; a
 ```ts
 const bot = new Bot<{ visits: number }>({
   signer,
+  dm: true,
+  dmRelays: ["wss://inbox.example"],
   database: "./chirli.sqlite",
 });
 
@@ -142,6 +158,8 @@ bot.command({ command: "visit", scopes: ["kind:14"] }, async (ctx) => {
 bot.handle(async (ctx) => {
   await ctx.reply("Try /visit");
 });
+
+await bot.start();
 ```
 
 Register shared middleware with `bot.use((ctx, next) => ...)`. Middleware runs in registration order before routing. After middleware calls `next()`, the first matching command handles the message. When no command matches, the message goes to `bot.handle()`. Sessions are saved after successful processing and survive restart with persistent storage.
@@ -167,7 +185,7 @@ bot.command(
 
 To remove or rename a command, update the declared command set and restart with the same account and relay configuration. Startup automatically withdraws definitions absent from the new registry. There is no runtime removal method.
 
-All registered commands are public on write relays. Startup adds or updates definitions and withdraws commands absent from the local registry. Definitions use kind `31992` and withdrawals use kind `5`; there is no executor-list event. User-installed kind `10992` lists are untouched.
+A Bot that manages the catalog publishes its registered commands to the write relays. Startup adds or updates definitions and withdraws commands absent from the local registry. Definitions use kind `31992` and withdrawals use kind `5`; there is no executor-list event. User-installed kind `10992` lists are untouched.
 
 Definitions and scopes describe command availability. Use `bot.use(allowlist(pubkeys))` to authorize senders, or an `authorize` callback for an individual typed command. [Command lifecycle](docs/NIP-CD.md) · [Sender authorization](docs/ACCESS.md)
 
@@ -236,36 +254,35 @@ Chirli supports one-to-one private text and [file attachments](docs/API.md#recei
 
 Bot command identifiers come from their command names; custom `id` parameters are rejected. Renaming a command removes the old coordinate and adds the new one. Startup compares one broad author-scoped kind 31992 scan per write relay with the complete local registry; runtime additions synchronize automatically. Remote kind 5 queries belong to independent discovery, while locally pending withdrawals remain durable. See [command lifecycle and upgrade behavior](docs/NIP-CD.md).
 
-## Optional access and timing middleware
+## Sender authorization
 
 ```ts
-import { Bot, allowlist, requestTiming } from "chirli";
+import { Bot, allowlist } from "chirli";
 
-const bot = new Bot({ signer });
+const bot = new Bot({ signer, dm: true, dmRelays });
 bot.use(allowlist(trustedIdentityPubkeys));
-bot.use(
-  requestTiming({
-    onTiming: (metric) => {
-      console.info(metric);
-    },
-  }),
-);
 bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
   await ctx.reply("pong");
 });
-await bot.start(); // Command declarations remain automatic.
+await bot.start(); // Publish the registered command definition.
 ```
 
 `allowlist` snapshots the supplied lowercase hex identity keys. Register it first to block downstream middleware and handlers for nonmembers. `allowlist([])` blocks every external sender from routing, including eligible DMs discovered during recovery. Returning early does not undo the prior ID claim. [Sender authorization](docs/ACCESS.md)
 
-`requestTiming({onTiming})` is optional ordinary middleware. Its observer receives only `{durationMs,outcome:'success'|'failure'}` for the downstream processing chain. It never reads message context or error details, does not log by default and cannot let observer failures change processing. It excludes receipt/decryption, queue waiting and session commit after the chain; no command route name is inferred from text. See [API](docs/API.md).
-
 ## Public input and shared context
 
-Omit `scopes` to publish `kind:14`, `kind:1` and `kind:1111`. Use an explicit list to narrow the scope. File DMs go to `bot.handle()`. Public input uses `readRelays`. Set `readRelays: []` for a DM-only bot and scope its commands to `kind:14`. `ctx.input` contains the authenticated input. `ctx.reply()` and `ctx.react()` preserve its private or public visibility, and `await ctx.thread({limit:30})` lazily loads prior context. Public context/session storage never reads private conversations.
+Omit `scopes` to publish `kind:14`, `kind:1` and `kind:1111`. Use an explicit list to narrow the scope. File DMs go to `bot.handle()`. Register public filters with `subscriptions` or `bot.subscribe()`. For a DM-only bot, enable `dm`, supply `dmRelays`, and scope commands to `kind:14`. `ctx.input` contains the authenticated input. `ctx.reply()` and `ctx.react()` preserve its private or public visibility, and `await ctx.thread({limit:30})` lazily loads prior context. Public context/session storage never reads private conversations.
 
 ```ts
-const bot = new Bot({ signer, readRelays });
+const bot = new Bot({ signer, dm: true, dmRelays, readRelays });
+const pubkey = await signer.getPublicKey();
+bot.subscribe({
+  relays: readRelays,
+  filters: [
+    { kinds: [1, 1111], "#p": [pubkey] },
+    { kinds: [1111], "#P": [pubkey] },
+  ],
+});
 bot.command(
   { command: "ping" },
   async (ctx) => {

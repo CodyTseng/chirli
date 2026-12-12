@@ -45,6 +45,8 @@ for (const mode of ["nip17", "nip4e"] as const)
         signer,
         mode,
         transport: relay.transport(),
+        dm: true,
+        dmRelays: ["ws://memory.invalid"],
         relays: ["ws://memory.invalid"],
         database: ":memory:",
       });
@@ -53,6 +55,8 @@ for (const mode of ["nip17", "nip4e"] as const)
         signer: peerSigner,
         mode,
         transport: relay.transport(),
+        dm: true,
+        dmRelays: ["ws://memory.invalid"],
         relays: ["ws://memory.invalid"],
         database: ":memory:",
       });
@@ -76,7 +80,7 @@ for (const mode of ["nip17", "nip4e"] as const)
         },
         {},
       );
-      peer.on("message", (message) => {
+      peer.handle((message) => {
         replies.push(message.text);
       });
       try {

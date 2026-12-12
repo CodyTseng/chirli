@@ -73,6 +73,8 @@ export function createDemo<S = Record<string, unknown>>(
       storageKey: generateSecretKey(),
       database: ":memory:",
       relays: ["wss://demo.invalid"], // Identifier only; MemoryRelay never connects to it.
+      dm: true as const,
+      dmRelays: ["wss://demo.invalid"],
       transport,
     });
   const user = createBot(userSigner, transports[0]);

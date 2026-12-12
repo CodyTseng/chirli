@@ -1,5 +1,5 @@
 import { RelayError } from "./errors.js";
-import { verifyEvent, type Event, type Filter } from "nostr-tools";
+import { matchFilter, verifyEvent, type Event, type Filter } from "nostr-tools";
 import {
   physicalConnectionState,
   subscribeInbox,
@@ -94,6 +94,7 @@ export class InboxSubscription implements Subscription {
       filter: Filter;
       reconnect?: false | ReconnectOptions;
       recovery?: false | RecoveryOptions;
+      directMessages?: boolean;
       /** Activation date in seconds is the baseline until this relay completes a pass. */
       recoveryBaseline?: number;
       localReadWindow?: boolean;
@@ -183,17 +184,27 @@ export class InboxSubscription implements Subscription {
     }
   }
 
-  /** An unfailed owned subscription, not physical connection success or historical EOSE. */
-  hasUsableSubscription(): boolean {
-    return (
-      !this.closed &&
+  get receivesDirectMessages(): boolean {
+    return this.options.directMessages === true;
+  }
+
+  /** Preserve healthy replicas and subscriptions with automatic reconnect. */
+  reopenPublicIfUnavailable(): InboxSubscription {
+    if (
+      this.closed ||
+      this.options.reconnect !== false ||
+      this.receivesDirectMessages ||
       this.replicas.some(
         (replica) =>
           replica.attempt?.subscription !== undefined &&
           physicalConnectionState(this.options.transport, replica.url) !==
             false,
       )
-    );
+    )
+      return this;
+
+    this.close();
+    return new InboxSubscription(this.options);
   }
 
   private current(replica: Replica, attempt: Attempt) {
@@ -392,11 +403,16 @@ export class InboxSubscription implements Subscription {
     if (!config) {
       return this.result(replica.url, "disabled");
     }
-    const through = Math.floor(Date.now() / 1000);
+    const filter = this.options.filter;
+    const through = Math.min(
+      Math.floor(Date.now() / 1000),
+      filter.until ?? Infinity,
+    );
+    const checkpoint = replica.url;
     const since = Math.max(
-      0,
+      filter.since ?? 0,
       Math.min(
-        this.options.store.checkpoint(replica.url) ??
+        this.options.store.checkpoint(checkpoint) ??
           this.options.recoveryBaseline ??
           through,
         through,
@@ -426,13 +442,14 @@ export class InboxSubscription implements Subscription {
       );
       return result;
     };
+    if (since > until) return { ...result, status: "window-complete" };
     try {
       while (this.current(replica, attempt) && result.pages < config.maxPages) {
         const events: Event[] = [];
         const sub = this.options.transport.subscribe(
           [replica.url],
           {
-            ...this.options.filter,
+            ...filter,
             since,
             until,
             limit: config.pageSize,
@@ -468,11 +485,7 @@ export class InboxSubscription implements Subscription {
                     validTimestamp(event.created_at) &&
                     event.created_at >= since &&
                     event.created_at <= until &&
-                    event.tags.some(
-                      (tag) =>
-                        tag[0] === "p" &&
-                        tag[1] === this.options.filter["#p"]?.[0],
-                    ) &&
+                    matchFilter(filter, event) &&
                     verifyEvent(JSON.parse(JSON.stringify(event)))
                   );
                 } catch {
@@ -492,7 +505,8 @@ export class InboxSubscription implements Subscription {
               status: "aborted",
             };
           }
-          await this.options.receive(event, "history", replica.url);
+          if (matchFilter(this.options.filter, event))
+            await this.options.receive(event, "history", replica.url);
         }
         if (!this.current(replica, attempt)) {
           return {
@@ -501,7 +515,7 @@ export class InboxSubscription implements Subscription {
           };
         }
         if (page.length < config.pageSize) {
-          this.options.store.saveCheckpoint(replica.url, through);
+          this.options.store.saveCheckpoint(checkpoint, through);
           return {
             ...result,
             status: "window-complete",

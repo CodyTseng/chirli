@@ -1,6 +1,6 @@
 # Public notes, comments and private input
 
-Chirli accepts authenticated kind 14 and kind 15 DMs, verified public kind 1/1111 events tagged with the bot's public key, and explicitly qualified public commands. Applications own message processing and authorization.
+Chirli accepts authenticated kind 14 and kind 15 DMs, verified public notes and comments, and other signed events admitted through custom subscriptions or direct intake. Applications own message processing and authorization.
 
 ## Public listening and registration
 
@@ -13,8 +13,16 @@ const bot = new Bot({
   },
   writeRelays: ["wss://your-write.example"],
 });
+const pubkey = await signer.getPublicKey();
+bot.subscribe({
+  relays: ["wss://your-read.example"],
+  filters: [
+    { kinds: [1, 1111], "#p": [pubkey] },
+    { kinds: [1111], "#P": [pubkey] },
+  ],
+});
 bot.command(
-  { command: "ping" },
+  { command: "ping", scopes: ["kind:1", "kind:1111"] },
   async (ctx) => {
     await ctx.reply("pong");
   },
@@ -22,13 +30,13 @@ bot.command(
 await bot.start();
 ```
 
-The example URLs are placeholders. Chirli listens on the same `readRelays` advertised in the bot’s NIP-65 relay list. Move any previous `publicInbox.relays` configuration to `readRelays`. Set `readRelays: []` to disable public input. The optional `publicInbox.thread` configures thread query limits. The inbox subscribes to kinds 1 and 1111 with a 500-event initial window per relay. Without public commands it uses a `#p` relay filter for the bot's public key. When a public command is registered, the subscription also receives events without that tag so it can recognize qualified commands. Runtime additions update the filter after command catalog synchronization. To remove commands, omit them from the next registry and restart. Startup withdraws their definitions.
+Register the command with `bot.command()`; startup publishes its definition when catalog management is enabled. Configure public listening with `subscriptions` or `bot.subscribe()`. For tagged input, use filters such as `{ kinds: [1, 1111], "#p": [pubkey] }` and `{ kinds: [1111], "#P": [pubkey] }`. A body-only qualified command needs a filter that receives it or a call to `bot.dispatch(event)`. The optional `publicInbox.thread` configures thread query limits. With catalog management enabled, startup withdraws definitions omitted from the new command registry. See [subscriptions and direct intake](API.md#subscriptions-and-direct-intake).
 
 Omitting `scopes` publishes `kind:14`, `kind:1` and `kind:1111`. An explicit list replaces the defaults and must contain at least one supported kind. Kind 15 files go through middleware and `handle()`. Duplicate or unsupported kind scopes are rejected. Same-type scopes are alternatives; different scope types combine. Scope checks use the authenticated rumor/public event and actual source relay, never configured-relay membership as proof of provenance. Registration/publication and routing use the same scopes.
 
 Public invocation must start at content index zero. Either `/ping@npub...` or `/ping@nostr:npub...` explicitly selects the bot without requiring a `p` tag. An unqualified `/ping` runs as a command only when the distinct lowercase `p` targets consist solely of this bot. A conflicting qualifier prevents command execution even with the bot's `p` tag. These stricter public targeting rules are Chirli policy. NIP-CD itself permits multiple executors to match an unqualified invocation.
 
-Signatures, kind, structural references, source and targeting are checked before the SDK atomically claims the signed event ID. Own public events are ignored. Access middleware runs after the claim and receives a detached copy of the verified input. Commands can additionally use `authorize`.
+Signatures, structural references and any subscription filter are checked before the SDK atomically claims the signed event ID. Access middleware runs after the claim and receives a detached copy of the verified input. Commands can additionally use `authorize`.
 
 ## Handle tagged public events
 
@@ -38,6 +46,10 @@ An event with a lowercase `p` tag matching the bot's public key can reach `handl
 const bot = new Bot({
   signer,
   readRelays,
+});
+bot.subscribe({
+  relays: readRelays,
+  filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
 });
 bot.handle(async (ctx) => {
   if (ctx.input.kind === 1) {
@@ -65,7 +77,7 @@ Public replies use configured `writeRelays`, the configured inbox relay that sup
 
 `ctx.session` uses separate `public:` thread keys for public input. Default storage namespaces also separate it from private peer sessions. A custom session store receives those prefixed keys and must preserve their separation and account isolation. Legacy unmarked chains may have an intermediate declared root and consequently a different session key until the application chooses a canonical key. Sessions and external side effects are not atomic with business completion.
 
-The handler context has the same fields and methods for both kinds of input. Use `ctx.input` for the current input and `ctx.thread()` for preceding context. `bot.getMessage`, `bot.dmHistory`, `bot.observe`, message listing/state and `bot.send` remain private-message APIs.
+The handler context has the same fields and methods for both kinds of input. Use `ctx.input` for the current input and `ctx.thread()` for preceding context. `bot.getMessage`, `bot.dmHistory`, message listing/state and `bot.send` remain private-message APIs.
 
 ## Lazy ancestor context
 
@@ -106,4 +118,4 @@ References: [NIP-22](https://nips.nostr.com/22), [NIP-CD draft](https://github.c
 
 Retain `ctx.input.event` to call `bot.reply(event,text)`, `bot.react(event,reaction?)` or `bot.thread(event,options)` after the handler finishes. Keep the full signed public event, not its ID. The SDK stores no incoming public body. Reverification is mandatory. A delayed reply uses configured write relays and the read relays of its tagged users. A delayed reaction uses configured write relays. An immediate handler action can also use its configured source relay. DM calls require the matching authenticated incoming record in the same account/mode store and protect the retained plaintext event. See [the shared API and offline example](API.md#replies-and-context-after-a-handler).
 
-Public admission checks only a registered command head, verified target and scopes before enqueueing. NIP-CD argument decoding and Zod validation happen after middleware. This permits centralized invalid-argument handling without subscribing to arbitrary event handlers. History/replayed IDs still never run validation/error callbacks. An args-dependent authorize callback suppresses malformed-input error callbacks because no valid arguments exist to authorize a response. See [Zod arguments](API.md#zod-command-arguments).
+Verified events admitted by a configured subscription or by `dispatch()` enter middleware before command routing. A matching command must satisfy the targeting and scope rules before NIP-CD argument decoding and Zod validation. Events without a matching command can reach `handle()`. Historical and repeated events never run validation or error callbacks. An args-dependent authorize callback suppresses malformed-input error callbacks because no valid arguments exist to authorize a response. See [Zod arguments](API.md#zod-command-arguments).

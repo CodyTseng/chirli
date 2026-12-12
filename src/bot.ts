@@ -6,13 +6,13 @@ import type {
 import type { SessionStore } from "./session.js";
 import {
   Client,
+  copySubscription,
+  type EventSubscription,
   rejectRemovedIntakeOptions,
   type ClientOptions,
   type ErrorHandler,
-  type IntakeMetadata,
   type SendOptions,
   type StartOptions,
-  type MessageObserver,
 } from "./client.js";
 import { BotHandlers, type Middleware } from "./bot-handlers.js";
 import type {
@@ -51,7 +51,6 @@ export class Bot<S = Record<string, unknown>> {
   #generation = 0;
   #handlers: BotHandlers<S>;
   #errorHandlers = new Set<ErrorHandler>();
-  #observers = new Set<MessageObserver>();
 
   #options: ClientOptions;
 
@@ -61,8 +60,8 @@ export class Bot<S = Record<string, unknown>> {
     this.#options = {
       ...options,
       profile: structuredClone(options.profile),
+      subscriptions: structuredClone(options.subscriptions),
       relays: options.relays?.slice(),
-      dmRelays: options.dmRelays?.slice(),
       readRelays: options.readRelays?.slice(),
       writeRelays: options.writeRelays?.slice(),
       discoveryRelays: options.discoveryRelays?.slice(),
@@ -78,6 +77,7 @@ export class Bot<S = Record<string, unknown>> {
         : undefined,
       storageKey: options.storageKey?.slice(),
     };
+    this.#options.dmRelays = options.dmRelays?.slice();
     this.#handlers = new BotHandlers(undefined, { sessionStore });
   }
 
@@ -105,15 +105,6 @@ export class Bot<S = Record<string, unknown>> {
             void Promise.resolve()
               .then(() => handler(error, message))
               .catch(() => {});
-          }
-        });
-        client.on("message", (message) => {
-          for (const observer of this.#observers) {
-            void Promise.resolve()
-              .then(() =>
-                observer(client.withAttachment(structuredClone(message))),
-              )
-              .catch((error) => client.report(error, structuredClone(message)));
           }
         });
         this.#client = client;
@@ -155,13 +146,6 @@ export class Bot<S = Record<string, unknown>> {
 
   handle(handler: MessageHandler<S>): () => void {
     return this.#handlers.handle(handler);
-  }
-
-  observe(observer: MessageObserver): () => void {
-    this.#observers.add(observer);
-    return () => {
-      this.#observers.delete(observer);
-    };
   }
 
   onError(handler: ErrorHandler): () => void {
@@ -263,8 +247,23 @@ export class Bot<S = Record<string, unknown>> {
   idle() {
     return this.#ready().idle();
   }
-  receive(event: Event, source: "live" | "history", metadata?: IntakeMetadata) {
-    return this.#ready().receive(event, source, metadata);
+  subscribe(entry: EventSubscription): this {
+    if (this.#closing) throw new Error("Bot is closed or closing");
+    if (this.#starting || this.#opening || this.#stopping)
+      throw new Error(
+        "Configure subscriptions before starting the bot or after it stops",
+      );
+    if (this.#client) this.#client.subscribe(entry);
+    else
+      this.#options.subscriptions = [
+        ...(this.#options.subscriptions ?? []),
+        copySubscription(entry),
+      ];
+    return this;
+  }
+
+  async dispatch(event: Event) {
+    return this.#ready().dispatch(event);
   }
   getMessageState(id: string) {
     return this.#ready().getMessageState(id);

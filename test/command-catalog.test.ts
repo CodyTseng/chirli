@@ -425,7 +425,7 @@ test("write destinations and visibility cannot be overridden by per-command opti
           () => {},
           { publish: false } as never,
         ),
-      /always public/,
+      /announceCommands/,
     );
     // JavaScript callers can pass extra options, but only the first argument is read.
     const overrides = { public: false, relays: ["ws://other.invalid"] };

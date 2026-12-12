@@ -11,9 +11,7 @@ export type {
   UploadFileResult,
 } from "./blossom.js";
 export type {
-  MessageObserver,
   ErrorHandler,
-  IntakeMetadata,
   SendOptions,
   SendResult,
   StartOptions,
@@ -123,19 +121,13 @@ export type { CommandSyncResult } from "./commands.js";
 export type { ProfileOptions } from "./account-profile.js";
 
 export { allowlist } from "./allowlist.js";
-export {
-  requestTiming,
-  type RequestTiming,
-  type RequestTimingObserver,
-  type RequestTimingOptions,
-} from "./request-timing.js";
-
 export type {
   Input,
   ThreadResult,
   ThreadOptions,
   PublicThreadOptions,
 } from "./public-thread.js";
-export type { PublicInboxOptions } from "./public-inbox.js";
+export type { EventSubscription } from "./client.js";
+export type { DispatchResult, PublicInboxOptions } from "./public-inbox.js";
 
 export { InvalidArgsError } from "./errors.js";

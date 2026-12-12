@@ -9,7 +9,7 @@ Kind **10992** is a user’s installed-command list. Chirli neither publishes it
 ```ts
 import { z } from "zod";
 
-const bot = new Bot({ signer });
+const bot = new Bot({ signer, dm: true, dmRelays });
 bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
   await ctx.reply("pong");
 });
@@ -32,19 +32,19 @@ bot.command(
 await bot.start();
 ```
 
-Command metadata is public and goes to `writeRelays`. The `authorize` callback controls execution. Register the complete command set before startup. Use one registry owner per account so different processes do not withdraw each other's commands.
+Each `bot.command(definition, handler)` call registers one definition. `await bot.start()` publishes the registered definitions on `writeRelays` when catalog management is enabled (the default). The `authorize` callback controls execution. Register the complete command set before startup. Use one registry owner per account so different processes do not withdraw each other's commands.
 
 ## Automatic startup reconciliation
 
-Before business subscriptions begin, startup:
+When catalog management is enabled, startup reconciles commands before opening business subscriptions:
 
 1. Reads the executor's complete kind 31992 snapshot from every configured write relay, scoped to its identity author. This is one broad logical scan per relay, with bounded paging when necessary, never one query per command. No `#d` filter or kind 5 query is used for startup reconciliation.
 2. Compares that snapshot with the complete local registry, keeps unchanged definitions and publishes missing/changed definitions.
 3. Publishes NIP-09 kind 5 coordinate withdrawals for definitions present remotely but absent locally, plus explicit removals and durable pending withdrawals.
 
-No separate executor-list event is published. An empty Bot registry withdraws observed remote definitions; an ordinary Client does not claim registry ownership. Command registration and running additions synchronize automatically; there is no publication opt-in or manual setup step.
+No separate executor-list event is published. An empty registry on the catalog owner withdraws observed remote definitions. Command registration and running additions synchronize automatically on that owner. Set `announceCommands: false` on other instances to leave the catalog intact. They can still run local commands, while startup and announcement retries skip command synchronization. `syncCommands()` rejects on those instances.
 
-Startup requires successful reads and writes on every configured write relay. A failed or detectably incomplete scan blocks reconciliation. A relay may silently cap or omit results, so a completed bounded scan is not proof of globally complete history. Local confirmed cache entries alone never establish fresh remote presence or cause repeated withdrawals after a relay removes the event. Durable pending definitions/withdrawals are distinct from confirmed cache and retain their exact event IDs on retry.
+Catalog reconciliation requires successful reads and any necessary writes on every configured write relay. A failed or detectably incomplete scan blocks reconciliation. A relay may silently cap or omit results, so a completed bounded scan is not proof of globally complete history. Local confirmed cache entries alone never establish fresh remote presence or cause repeated withdrawals after a relay removes the event. Durable pending definitions/withdrawals are distinct from confirmed cache and retain their exact event IDs on retry.
 
 Relays commonly remove the targeted definition after accepting kind 5. Reconciliation therefore does not fetch remote deletion history. Local tombstones are retained for retries and monotonic re-registration timestamps. Definitions, withdrawals and different relay replicas are not published atomically; partial failure can expose mixed snapshots.
 

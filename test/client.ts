@@ -19,7 +19,14 @@ export const Client = new Proxy(PublicClient, {
   construct(target, args) {
     const options = args[0];
     if (options.transport) transports.add(options.transport);
-    const client = Reflect.construct(target, args);
+    const client = Reflect.construct(target, [
+      {
+        ...(options.dmRelays || options.relays
+          ? { dm: true, dmRelays: options.dmRelays ?? options.relays }
+          : {}),
+        ...options,
+      },
+    ]);
     Object.defineProperty(client, "store", {
       get: () => Reflect.get(client, "coreStore"),
     });

@@ -94,11 +94,12 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
       attachmentDirectory,
       blossomServers: [origin],
       transport,
+      dm: true,
+      dmRelays: relays,
       relays,
     });
   let bot = makeBot();
   const received: Input[] = [];
-  let observed: FileAttachment | undefined;
   let deniedAttachment: FileAttachment | undefined;
   const hashTag = ["x", hash(encrypted.bytes)];
   const sizeTag = ["size", String(encrypted.bytes.length)];
@@ -109,9 +110,6 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
     bot.handle((ctx) => {
       received.push(ctx.input);
     });
-    bot.observe((message) => {
-      if (message.file) observed = message.file;
-    });
     await bot.start();
 
     const dm = fileRumor(peer.pubkey, bot.pubkey, `${origin}/redirect`, [
@@ -120,10 +118,9 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
     ]);
     const receiveFile = async (
       event: ReturnType<typeof fileRumor>,
-      source: "live" | "history" = "live",
       sender = peer,
     ) => {
-      const accepted = await bot.receive(
+      const accepted = await bot.dispatch(
         await wrap(
           event,
           sender,
@@ -131,12 +128,11 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
           bot.pubkey,
           identitySplitEnvelope,
         ),
-        source,
       );
       await bot.idle();
-      return accepted;
+      return accepted === "queued";
     };
-    assert.equal(await receiveFile(dm, "history"), true);
+    assert.equal(await receiveFile(dm), true);
     assert.equal(await receiveFile(dm), false);
     assert.equal(received.length, 1);
     assert.equal(received[0].kind, 15);
@@ -152,7 +148,6 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
       structuredClone(received[0]).file?.encryptedSha256,
       hash(encrypted.bytes),
     );
-    assert.equal(observed?.name, "fixture.txt");
     assert.equal(
       bot.dmHistory(peer.pubkey).messages[0].file?.name,
       "fixture.txt",
@@ -192,11 +187,10 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
     );
     const followup = rumor(peer.pubkey, bot.pubkey, "next", Date.now() + 10);
     assert.equal(
-      await bot.receive(
+      await bot.dispatch(
         await wrap(followup, peer, bot.pubkey, bot.pubkey, standardEnvelope),
-        "live",
       ),
-      true,
+      "queued",
     );
     await bot.idle();
     const thread = await bot.thread(followup);
@@ -319,7 +313,7 @@ test("kind 15 reaches the regular handler and returns verified Files from a pers
       `${origin}/blob`,
       tags,
     );
-    assert.equal(await receiveFile(blocked, "history", denied), true);
+    assert.equal(await receiveFile(blocked, denied), true);
     assert.equal(bot.getMessage(blocked.id), undefined);
     assert.ok(deniedAttachment);
     assert.equal(

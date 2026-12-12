@@ -1,13 +1,6 @@
 import { z } from "zod";
 import assert from "node:assert/strict";
-import {
-  Bot,
-  allowlist,
-  requestTiming,
-  type RequestTiming,
-  generateSecretKey,
-  nsecSigner,
-} from "chirli";
+import { Bot, allowlist, generateSecretKey, nsecSigner } from "chirli";
 import { MemoryRelay } from "./_support.js";
 const serviceSigner = nsecSigner(generateSecretKey());
 
@@ -26,6 +19,8 @@ const errors: unknown[] = [];
 const service = new Bot<{ visits: number }>({
   signer: serviceSigner,
   relays,
+  dm: true,
+  dmRelays: relays,
   storageKey: generateSecretKey(),
   database: ":memory:",
   transport: relay.transport(),
@@ -34,6 +29,8 @@ const makePeer = (signer: typeof acceptedSigner) =>
   new Bot({
     signer,
     relays,
+    dm: true,
+    dmRelays: relays,
     storageKey: generateSecretKey(),
     database: ":memory:",
     transport: relay.transport(),
@@ -44,15 +41,7 @@ for (const client of [service, accepted, denied])
   client.onError((error) => {
     errors.push(error);
   });
-const timings: Readonly<RequestTiming>[] = [];
 service.use(allowlist(allowedKeys));
-service.use(
-  requestTiming({
-    onTiming: (metric) => {
-      timings.push(metric);
-    },
-  }),
-);
 service.use(async (_ctx, next) => {
   listeners++;
   await next();
@@ -83,7 +72,6 @@ try {
   await denied.send(service.pubkey, "/ping");
   await service.idle();
   await denied.idle();
-  assert.equal(timings.length, 0);
   assert.deepEqual([commands, listeners, sessionWrites], [0, 0, 0]);
   assert.equal(service.dmHistory(deniedKey).messages.length, 0);
   assert.equal(await service.getSession(deniedKey), undefined);
@@ -97,8 +85,6 @@ try {
     "Denied sender: no handlers, session, reply or incoming history.",
   );
   console.log("Allowed identity: /ping -> pong; one command and one session.");
-  assert.equal(timings.length, 1);
-  assert.equal(timings[0].outcome, "success");
   console.log(
     "Omit the allowlist middleware to accept all. bot.use(allowlist([])) rejects every external sender.",
   );

@@ -62,7 +62,7 @@ The Bot dispatches to a matching command or its text handler. Register shared st
 
 ### 2. Processing and local history
 
-[history.ts](history.ts) registers `bot.handle()`. The fallback runs when the message reaches routing and has no matching command. Use `observe()` to monitor receipts independently.
+[history.ts](history.ts) registers `bot.handle()`. The fallback runs when the message reaches routing and has no matching command.
 
 The current incoming message is already persisted when its handler runs. Exclude it by ID when selecting earlier context. History also contains outgoing replies; select direction explicitly.
 
@@ -106,7 +106,7 @@ The application closes Bot before its injected signer, transport or storage. Bot
 
 Demos deliberately print their own scripted text. The SDK has no default message logger. These walkthroughs do not establish public-relay availability, physical-device interoperability or production readiness; see [interoperability](../docs/INTEROPERABILITY.md) and [security boundaries](../SECURITY.md).
 
-Run `npm run example:allowlist` after building to try `inboundPolicy: allowlist([...])` with disposable keys and an in-memory transport. The example uses `bot.use(requestTiming({onTiming}))` to show that only accepted messages reach processing middleware. [Allowlist example](allowlist.ts)
+Run `npm run example:allowlist` after building to try `bot.use(allowlist([...]))` with disposable keys and an in-memory transport. An application middleware counter shows that only accepted messages reach it. [Allowlist example](allowlist.ts)
 
 ## Public notes, comments and DMs
 
