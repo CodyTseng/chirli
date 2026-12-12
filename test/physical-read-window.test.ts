@@ -6,11 +6,7 @@ import { matchFilter, verifyEvent, type Event, type Filter } from "nostr-tools";
 import { AbstractRelay } from "nostr-tools/abstract-relay";
 import WS from "ws";
 import { WebSocketTransport, type Transport } from "../src/index.js";
-import {
-  physicalConnectionState,
-  subscribeInbox,
-  localReadBoundary,
-} from "../src/relay.js";
+import { physicalConnectionState, subscribeInbox } from "../src/relay.js";
 import { testPublicSubscription } from "./public-inbox-fixture.js";
 import { PublicInbox } from "../src/public-inbox.js";
 import { InboxSubscription } from "../src/inbox.js";
@@ -320,7 +316,6 @@ test("fallback DM catch-up uses the activation cutoff, regardless of backdated g
     transport,
     relays: [fixture.url],
     database: ":memory:",
-    keySync: false,
     recovery: false,
   });
   const handled: string[] = [];

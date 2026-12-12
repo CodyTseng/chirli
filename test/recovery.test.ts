@@ -45,11 +45,7 @@ async function envelope(
     kind: 13,
     created_at: time,
     tags: mode === "nip17" ? [] : [["n", getPublicKey(sender.encryptionKey)]],
-    content: encrypt(
-      r,
-      sender.encryptionKey,
-      getPublicKey(receiver.encryptionKey),
-    ),
+    content: encrypt(r, sender.encryptionKey, receiver.pubkey),
   });
   const secret = generateSecretKey();
   return finalizeEvent(
@@ -57,7 +53,7 @@ async function envelope(
       kind: 1059,
       created_at: time,
       tags: [["p", receiver.pubkey]],
-      content: encrypt(seal, secret, getPublicKey(receiver.encryptionKey)),
+      content: encrypt(seal, secret, receiver.pubkey),
     },
     secret,
   );

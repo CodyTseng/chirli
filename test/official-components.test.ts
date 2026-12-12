@@ -238,10 +238,7 @@ for (const mode of ["nip17", "nip4e"] as const)
     try {
       await bot.start();
       for (const policy of [standardEnvelope, splitEnvelope]) {
-        const target =
-          policy === standardEnvelope
-            ? identity.pubkey
-            : client.encryptionKeys().currentPublicKey;
+        const target = identity.pubkey;
         const event = await wrap(
           reactionRumor(peer.pubkey, identity.pubkey, "a".repeat(64), "👍"),
           peer,

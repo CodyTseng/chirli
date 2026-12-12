@@ -350,11 +350,9 @@ test("key publication requires both role groups and retries the exact staged dec
   try {
     f.fail = true;
     await assert.rejects(client.announce());
-    assert.ok(client.encryptionKeys().pending);
     const id = f.calls[0].event.id;
     f.fail = false;
     await client.flushAnnouncements();
-    assert.equal(client.encryptionKeys().pending, undefined);
     assert.ok(
       f.calls.some(
         (c) => c.urls.includes("ws://dm.invalid") && c.event.id === id,
@@ -370,53 +368,6 @@ test("key publication requires both role groups and retries the exact staged dec
     await client.close();
   }
 });
-test("split rotation cannot activate before both write and DM publication groups accept", async () => {
-  const f = fixture(),
-    client = new Client({
-      mode: "nip4e",
-      identity: localNip17Identity(),
-      database: ":memory:",
-      transport: f.transport,
-      dmRelays: ["ws://dm.invalid"],
-      writeRelays: ["ws://write.invalid"],
-      readRelays: [],
-    });
-  const original = f.transport.publish;
-  try {
-    await client.announce();
-    const old = client.encryptionKeys().currentPublicKey;
-    f.transport.publish = async (urls, event) => {
-      if (urls.includes("ws://dm.invalid") && event.kind === 10044)
-        throw new Error("DM group offline");
-      await original(urls, event);
-    };
-    await assert.rejects(client.rotateEncryptionKey());
-    const status = client.encryptionKeys();
-    assert.equal(status.currentPublicKey, old);
-    assert.ok(status.pending);
-    assert.ok(status.decryptionPublicKeys.includes(status.pending.publicKey));
-    const pending = status.pending;
-    f.transport.publish = original;
-    await client.flushAnnouncements();
-    assert.equal(client.encryptionKeys().currentPublicKey, pending.publicKey);
-    assert.equal(client.encryptionKeys().pending, undefined);
-    assert.equal(
-      new Set(
-        f.calls
-          .filter(
-            (c) =>
-              c.event.kind === 10044 &&
-              c.event.tags[0][1] === pending.publicKey,
-          )
-          .map((c) => c.event.id),
-      ).size,
-      1,
-    );
-  } finally {
-    await client.close();
-  }
-});
-
 test("a discovery ACK cannot replace write or DM ACKs, and only failed groups survive restart", async () => {
   const directory = await mkdtemp(join(tmpdir(), "chirli-announcements-"));
   const database = join(directory, "bot.sqlite"),

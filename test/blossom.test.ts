@@ -116,7 +116,6 @@ test("configured Blossom servers are announced in order and kind 15 delivers onl
     database: ":memory:",
     transport,
     relays,
-    keySync: false,
     blossomServers: [...servers, `${servers[1]}/`],
   });
   try {
@@ -278,7 +277,6 @@ test("An explicit empty Blossom list disables uploads; credentials are rejected 
     database: ":memory:",
     transport,
     relays,
-    keySync: false as const,
   };
   const bot = new Bot({ ...options, blossomServers: [] });
   const invalid = new Bot({
@@ -311,7 +309,6 @@ test("startup advertises the default Blossom server without uploading a file", a
     database: ":memory:",
     transport,
     relays,
-    keySync: false,
   });
   try {
     await bot.start();
@@ -360,7 +357,6 @@ test("uploadFile snapshots the input bytes and returns metadata without sending 
     transport,
     relays,
     database: ":memory:",
-    keySync: false,
     blossomServers: [origin],
   });
   try {
@@ -651,7 +647,6 @@ test("Blossom descriptors must name the blob and use the selected origin or an e
     transport,
     relays,
     database: ":memory:",
-    keySync: false as const,
     blossomServers: [origin],
   };
   const bot = new Bot(options);

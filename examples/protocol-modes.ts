@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createDemo } from "./_support.js";
 
 // Identical application handler and lifecycle, with explicitly selected wire protocols.
-// Both modes use the same signer capabilities; mode selects the messaging-key policy.
+// Both modes encrypt with the account signer.
 for (const mode of ["nip4e", "nip17"] as const) {
   const demo = createDemo(mode);
   const bot = demo.service;
@@ -22,7 +22,6 @@ for (const mode of ["nip4e", "nip17"] as const) {
     },
   );
   try {
-    // nip17 also explicitly declares its identity key for NIP-4E compatibility.
     await demo.start();
     const response = await demo.request("/ping");
     assert.equal(response, "pong");
@@ -35,6 +34,4 @@ for (const mode of ["nip4e", "nip17"] as const) {
     await demo.close();
   }
 }
-console.log(
-  "Shared application APIs; nip17 enables identity-key NIP-4E compatibility by default.",
-);
+console.log("Both modes use the identity public key.");

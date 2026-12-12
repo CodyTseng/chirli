@@ -202,9 +202,9 @@ Definitions and scopes describe command availability. Use `bot.use(allowlist(pub
 | `readRelays` | Listen for public events and advertise where others should send tagged events |
 | `writeRelays` | Publish public commands and account metadata |
 | `discoveryRelays` | Find peer relay lists and distribute public account announcements |
-| `mode` | `nip17` by default; `nip4e` enables separate messaging keys |
+| `mode` | `nip17` by default. `nip4e` selects extension self copies and its existing storage namespace. |
 
-Use a fresh database for this pre-release storage format. Point `database` to a new path rather than replacing existing files. For subsequent restarts on this format, preserve the signer credentials, database and any storage key. `messageStorage` holds private conversation history and its diagnostic states; it defaults to `sqliteMessageStorage` in the configured database. Supply `sqliteMessageStorage('./messages.sqlite')` or implement `insert`, `query` and `updateState` to use another history backend. ID claims, outbox, keys and other internal data use `database`. Custom `Transport` implementations are also supported.
+Use a fresh database for this pre-release storage format. Point `database` to a new path rather than replacing existing files. For subsequent restarts on this format, preserve the signer credentials, database and any storage key. `messageStorage` holds private conversation history and its diagnostic states; it defaults to `sqliteMessageStorage` in the configured database. Supply `sqliteMessageStorage('./messages.sqlite')` or implement `insert`, `query` and `updateState` to use another history backend. ID claims, outbox, declarations and other internal data use `database`. Custom `Transport` implementations are also supported.
 
 ### Resource lifecycle
 
@@ -218,11 +218,11 @@ Close Bot before its injected resources. Call stop/close outside message handler
 
 ### Protocol modes and recovery
 
-Default NIP-17 uses account-key encryption. Explicit `mode: 'nip4e'` generates or restores separate messaging keys for extension peers. Both modes accept supported standard NIP-17 and NIP-4E messages.
+Both modes announce the account public key in kind `10044` and use the signer for NIP-44 encryption and decryption. Startup replaces a previous separate messaging key declaration with the identity public key. Replies use the incoming seal's `n` key or the sender's account key if absent. Proactive sends can still discover a peer's separate messaging key.
 
 Relay connections are pooled and reconnect independently. Recovery uses bounded overlap paging. On first startup the Bot saves its DM activation time. Older DMs are ignored; new DMs found after downtime enter the same middleware and handlers as live DMs, at most once.
 
-See [key rotation](docs/KEYS.md), [interoperability](docs/INTEROPERABILITY.md), [relay configuration](docs/RELAYS.md) and [recovery](docs/RECOVERY.md) for detailed behavior and limits.
+See [messaging identity](docs/KEYS.md), [interoperability](docs/INTEROPERABILITY.md), [relay configuration](docs/RELAYS.md) and [recovery](docs/RECOVERY.md) for detailed behavior and limits.
 
 ## Development
 
@@ -243,7 +243,7 @@ Start with the [first bot tutorial](docs/TUTORIAL.md) for a step-by-step path fr
 | Guide | Contents |
 | --- | --- |
 | [API](docs/API.md) | Bot, middleware and public types |
-| [Examples](https://github.com/CodyTseng/chirli/blob/main/examples/README.md) | Fourteen offline demos and a loopback demo |
+| [Examples](https://github.com/CodyTseng/chirli/blob/main/examples/README.md) | Twelve offline demos and a loopback demo |
 | [Sessions](docs/SESSIONS.md) | Conversation state, resets and a custom SQLite session store |
 | [Storage](docs/STORAGE.md) | Message adapters, encryption and persistence contracts |
 | [Architecture](ARCHITECTURE.md) | Layer boundaries and failure semantics |

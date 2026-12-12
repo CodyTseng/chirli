@@ -15,12 +15,17 @@ export interface MetadataCacheOptions {
 }
 
 interface Entry {
+  inboxOnly: boolean;
   events: Event[];
   at: number;
 }
 
-const newer = (a: Event, b: Event) =>
+export const newer = (a: Event, b: Event) =>
   a.created_at > b.created_at || (a.created_at === b.created_at && a.id < b.id);
+// Only completed cache entries can serve both lookups. Replies must never wait for 10044.
+const lookupKey = (peer: string, inboxOnly: boolean) =>
+  inboxOnly ? `inbox:${peer}` : peer;
+
 const MAX_ADVERTISED_RELAYS_PER_ROLE = 8;
 const MAX_PEER_METADATA_RELAYS = 5;
 
@@ -28,8 +33,7 @@ export class MessagingMetadata {
   private own = new Map<number, Event>();
   private peers = new Map<string, Entry>();
   private flights = new Map<string, Promise<Event[]>>();
-  private jobs = new Set<Promise<unknown>>();
-  private refreshQueue: string[] = [];
+  private refreshQueue: { peer: string; inboxOnly: boolean }[] = [];
   private queued = new Set<string>();
   private refreshing = 0;
   private retryAt = new Map<string, number>();
@@ -52,7 +56,6 @@ export class MessagingMetadata {
       ),
     );
   }
-  onOwnEvent?: (event: Event) => Promise<void>;
 
   constructor(
     private pubkey: string,
@@ -86,11 +89,11 @@ export class MessagingMetadata {
     }
   }
 
-  private valid(event: Event, author: string, kinds: number[]) {
+  validOwn(event: Event, kinds: number[]) {
     try {
       return (
         kinds.includes(event.kind) &&
-        event.pubkey === author &&
+        event.pubkey === this.pubkey &&
         validTimestamp(event.created_at) &&
         verifyEvent(JSON.parse(JSON.stringify(event)))
       );
@@ -100,7 +103,7 @@ export class MessagingMetadata {
   }
 
   rememberOwn(event: Event) {
-    if (!this.valid(event, this.pubkey, [10044, 10050])) {
+    if (!this.validOwn(event, [10044, 10050])) {
       return;
     }
     const previous = this.own.get(event.kind);
@@ -141,25 +144,11 @@ export class MessagingMetadata {
         relays: this.ownMetadataRelays,
         filter: {
           authors: [this.pubkey],
-          kinds: [10044, 10050, 4454],
+          kinds: [10044, 10050],
         },
         reconnect: this.reconnect,
         recovery: false,
-        receive: (event) => {
-          if (!this.valid(event, this.pubkey, [10044, 10050, 4454])) {
-            return;
-          }
-          this.rememberOwn(event);
-          if (
-            (event.kind === 4454 || (event.kind === 10044 && this.watching)) &&
-            this.onOwnEvent
-          ) {
-            const job = this.onOwnEvent(event);
-            this.jobs.add(job);
-            void job.finally(() => this.jobs.delete(job)).catch(() => {});
-            return job;
-          }
-        },
+        receive: (event) => this.rememberOwn(event),
         error: this.error,
         reconnected: async () => {},
       });
@@ -197,6 +186,7 @@ export class MessagingMetadata {
       }
       return this.ownEvents(kinds);
     }
+    const inboxOnly = !kinds.includes(10044);
     const entry = this.peers.get(peer),
       age = entry ? Math.max(0, Date.now() - entry.at) : Infinity;
     const usable =
@@ -214,24 +204,26 @@ export class MessagingMetadata {
       !force &&
       this.options !== false &&
       entry &&
+      (inboxOnly || !entry.inboxOnly) &&
       (age < ttl || (usable && age < this.stale))
     ) {
       this.peers.delete(peer);
       this.peers.set(peer, entry);
       if (age >= ttl) {
-        this.refresh(peer);
+        this.refresh(peer, inboxOnly);
       }
       return structuredClone(
         entry.events.filter((event) => kinds.includes(event.kind)),
       );
     }
     try {
-      return (await this.fetch(peer)).filter((event) =>
+      return (await this.fetch(peer, inboxOnly)).filter((event) =>
         kinds.includes(event.kind),
       );
     } catch (error) {
-      if (!force && this.store.evidence(peer)) {
+      if (!force && (inboxOnly || this.store.evidence(peer))) {
         this.savePeer(peer, {
+          inboxOnly,
           events: [],
           at: Date.now(),
         });
@@ -241,9 +233,9 @@ export class MessagingMetadata {
     }
   }
 
-  private refresh(peer: string) {
+  private refresh(peer: string, inboxOnly: boolean) {
     if (
-      this.flights.has(peer) ||
+      this.flights.has(lookupKey(peer, inboxOnly)) ||
       this.queued.has(peer) ||
       Date.now() < (this.retryAt.get(peer) ?? 0) ||
       this.refreshQueue.length >= this.capacity
@@ -251,20 +243,21 @@ export class MessagingMetadata {
       return;
     }
     this.queued.add(peer);
-    this.refreshQueue.push(peer);
+    this.refreshQueue.push({ peer, inboxOnly });
     this.drain();
   }
 
   private drain() {
     while (this.refreshing < 4 && this.refreshQueue.length) {
-      const peer = this.refreshQueue.shift();
-      if (peer === undefined) break;
+      const item = this.refreshQueue.shift();
+      if (!item) break;
+      const { peer, inboxOnly } = item;
       this.queued.delete(peer);
       if (!this.peers.has(peer)) {
         continue;
       }
       this.refreshing++;
-      void this.fetch(peer)
+      void this.fetch(peer, inboxOnly)
         .catch(() => {
           if (this.peers.has(peer)) {
             this.retryAt.set(peer, Date.now() + Math.max(1000, this.negative));
@@ -311,7 +304,7 @@ export class MessagingMetadata {
       : Promise.resolve([]);
   }
 
-  private async queryPeer(peer: string) {
+  private async queryPeer(peer: string, inboxOnly: boolean) {
     const [announcement] = await this.discoverRelayLists([peer]);
     const writeRelays = advertisedRelays(announcement?.tags ?? [], "write");
     const peerWrites =
@@ -323,19 +316,20 @@ export class MessagingMetadata {
     ).slice(0, MAX_PEER_METADATA_RELAYS);
     return messagingMetadata(
       peer,
-      [10044, 10050],
+      inboxOnly ? [10050] : [10044, 10050],
       this.transport,
       relays,
       peerWrites.length ? this.configuredRelays : undefined,
     );
   }
 
-  private fetch(peer: string) {
-    const existing = this.flights.get(peer);
+  private fetch(peer: string, inboxOnly: boolean) {
+    const flight = lookupKey(peer, inboxOnly);
+    const existing = this.flights.get(flight);
     if (existing) {
       return existing;
     }
-    const task = this.queryPeer(peer)
+    const task = this.queryPeer(peer, inboxOnly)
       .then((events) => {
         const previous = this.peers.get(peer),
           selected = new Map<number, Event>();
@@ -347,6 +341,7 @@ export class MessagingMetadata {
         }
         const result = [...selected.values()];
         this.savePeer(peer, {
+          inboxOnly,
           events: structuredClone(result),
           at: Date.now(),
         });
@@ -354,9 +349,9 @@ export class MessagingMetadata {
         return structuredClone(result);
       })
       .finally(() => {
-        this.flights.delete(peer);
+        this.flights.delete(flight);
       });
-    this.flights.set(peer, task);
+    this.flights.set(flight, task);
     return task;
   }
 
@@ -372,12 +367,7 @@ export class MessagingMetadata {
   }
 
   async idle() {
-    while (
-      this.flights.size ||
-      this.jobs.size ||
-      this.refreshQueue.length ||
-      this.refreshing
-    )
-      await Promise.allSettled([...this.flights.values(), ...this.jobs]);
+    while (this.flights.size || this.refreshQueue.length || this.refreshing)
+      await Promise.allSettled(this.flights.values());
   }
 }

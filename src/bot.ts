@@ -12,7 +12,6 @@ import {
   type ClientOptions,
   type ErrorHandler,
   type SendOptions,
-  type StartOptions,
 } from "./client.js";
 import { BotHandlers, type Middleware } from "./bot-handlers.js";
 import type {
@@ -155,16 +154,14 @@ export class Bot<S = Record<string, unknown>> {
     };
   }
 
-  start({ replaceEncryptionKey }: StartOptions = {}): Promise<void> {
+  start(): Promise<void> {
     if (this.#closing)
       return Promise.reject(new Error("Bot is closed or closing"));
-    if (this.#stopping)
-      return this.#stopping.then(() => this.start({ replaceEncryptionKey }));
+    if (this.#stopping) return this.#stopping.then(() => this.start());
     const generation = this.#generation;
     this.#starting ??= this.#open()
       .then((client) => {
-        if (this.#generation === generation)
-          return client.start(true, replaceEncryptionKey);
+        if (this.#generation === generation) return client.start(true);
       })
       .finally(() => {
         this.#starting = undefined;
@@ -296,12 +293,6 @@ export class Bot<S = Record<string, unknown>> {
   }
   flushOutbox() {
     return this.#ready().flushOutbox();
-  }
-  encryptionKeys() {
-    return this.#ready().encryptionKeys();
-  }
-  rotateEncryptionKey() {
-    return this.#ready().rotateEncryptionKey();
   }
   refreshPeer(peer: string) {
     return this.#ready().refreshPeer(peer);

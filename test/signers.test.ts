@@ -149,12 +149,7 @@ for (const mode of ["nip4e", "nip17"] as const) {
         clientSecret: generateSecretKey(),
         timeoutMs: 1000,
       });
-    const identity =
-      mode === "nip17"
-        ? await identityFromSigner(signer, { mode })
-        : await identityFromSigner(signer, {
-            encryptionKey: generateSecretKey(),
-          });
+    const identity = await identityFromSigner(signer);
     const peer = mode === "nip17" ? localNip17Identity() : localIdentity();
     const client = new Client({
       mode,
@@ -202,26 +197,21 @@ for (const mode of ["nip4e", "nip17"] as const) {
       await client.idle();
       await user.idle();
       assert.equal(reply, "bunker pong");
-      if (mode === "nip17") {
-        assert.equal(identity.encryptionKey, undefined);
-        assert.ok(remote.methods.includes("nip44_decrypt"));
-        assert.ok(remote.methods.includes("nip44_encrypt"));
-        const before = remote.methods.length;
-        const bogus = {
-          kind: 1059,
-          created_at: 10,
-          pubkey: peer.pubkey,
-          tags: [["p", identity.pubkey]],
-          content: "bad",
-          id: "0".repeat(64),
-          sig: "0".repeat(128),
-        };
-        assert.equal(await client.receive(bogus, "live"), false);
-        assert.equal(remote.methods.length, before);
-      } else {
-        assert.equal(remote.methods.includes("nip44_decrypt"), false);
-        assert.equal(remote.methods.includes("nip44_encrypt"), false);
-      }
+      assert.equal(identity.encryptionKey, undefined);
+      assert.ok(remote.methods.includes("nip44_decrypt"));
+      assert.ok(remote.methods.includes("nip44_encrypt"));
+      const before = remote.methods.length;
+      const bogus = {
+        kind: 1059,
+        created_at: 10,
+        pubkey: peer.pubkey,
+        tags: [["p", identity.pubkey]],
+        content: "bad",
+        id: "0".repeat(64),
+        sig: "0".repeat(128),
+      };
+      assert.equal(await client.receive(bogus, "live"), false);
+      assert.equal(remote.methods.length, before);
       await bot.client.close();
       bot.dispose();
       assert.equal(
@@ -358,7 +348,7 @@ test("pure remote decryption failures leave checkpoints unchanged and recover el
   });
 
   signer = bunkerSigner(remote.uri, { clientSecret: generateSecretKey() });
-  const identity = await identityFromSigner(signer, { mode: "nip17" });
+  const identity = await identityFromSigner(signer);
   const peer = localNip17Identity();
   client = new Client({
     mode: "nip17",

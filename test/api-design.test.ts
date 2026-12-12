@@ -36,7 +36,6 @@ function client(transport = wire(), mode: ProtocolMode = "nip17") {
     transport,
     relays: [url],
     database: ":memory:",
-    keySync: false,
     recovery: false,
   });
 }
@@ -473,7 +472,6 @@ test("closing drains default sessions and preserves state inspection across sign
       database,
       transport: wire(),
       relays: [url],
-      keySync: false,
       recovery: false,
     });
   let c = await open(),

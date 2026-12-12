@@ -11,7 +11,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-`check` builds from a clean `dist/`, checks all TypeScript, runs tests, executes fourteen offline examples, and checks an actual npm tarball in an isolated consumer. The npm tarball contains the SDK and documentation. The check runs demos and live CLI help from the checkout against the packed SDK. Local WebSocket tests and the loopback demo need permission to bind loopback sockets. No public relays, account keys, or paid APIs are required.
+`check` builds from a clean `dist/`, checks all TypeScript, runs tests, executes twelve offline examples, and checks an actual npm tarball in an isolated consumer. The npm tarball contains the SDK and documentation. The check runs demos and live CLI help from the checkout against the packed SDK. Local WebSocket tests and the loopback demo need permission to bind loopback sockets. No public relays, account keys, or paid APIs are required.
 
 Run `npm run pack:release` to build, verify, and write the release tarball to the checkout. The checkout manifest is private and keeps the development scripts. Publish the verified tarball with `npm publish ./chirli-<version>.tgz`.
 
@@ -27,7 +27,7 @@ The optional `PSST_SOURCE=/path/to/psstpsst/src/services/crypto/nip17-gift-wrap.
 
 ## Scope and changes
 
-- Preserve default identity-key NIP-17, explicit split-key opt-in and dual-protocol receive in both modes. Key rotation must persist candidate custody before publication and preserve legacy/retry identities. Concentrate differences in protocol strategies and envelope policies.
+- Preserve the identity public key in both modes, dual-protocol receive, peer key discovery and exact declaration retries. Concentrate wire differences in envelope policies.
 - Verify signatures, authors, IDs and recipients before persisting or exposing messages. Do not bypass verification caches by trusting a previously marked object.
 - Deduplicate by rumor ID. Keep protocol receipt, business status and relay acceptance separate.
 - Add focused regression tests for behavior changes, particularly concurrency, history/live boundaries, restart and mode isolation. Tests should exercise observable behavior rather than copy implementation details.
@@ -45,7 +45,7 @@ Report potential vulnerabilities privately using the instructions in [SECURITY.m
 
 NIP-CD is a draft integration. Retain stable command coordinates and signature/deletion handling. Commands are always public on configured write relays; Bot startup reconciles the complete local registry before dispatch. Keep kind 31992 definitions and kind 5 withdrawals distinct from standard user-installed list 10992. Bot coordinates are command-name derived; wire decoding retains external d values. Do not describe the SDK's private-DM scope mapping as standardized. See docs/NIP-CD.md.
 
-Storage adapters implement the exported synchronous opaque-record contract; keep codec selection/crypto in the SDK facade; preserve AES-GCM with storageKey and tagged plaintext without it. Preserve exact bytes, scopes, detached reads and durable atomic writes. Reuse test/storage-contract.ts and include rotation, uncertain ACK, restart and rollback cases. Multi-relay changes must preserve partial-success availability, first-ready startup, independent historical catch-up and rumor-ID dedup. Use authenticated inner DM time and the persisted first activation for admission. Recovered eligible DMs follow the same at-most-once path as live delivery. See docs/STORAGE.md and docs/RELAYS.md.
+Storage adapters implement the exported synchronous opaque-record contract; keep codec selection/crypto in the SDK facade; preserve AES-GCM with storageKey and tagged plaintext without it. Preserve exact bytes, scopes, detached reads and durable atomic writes. Reuse test/storage-contract.ts and include uncertain ACK, restart and rollback cases. Multi-relay changes must preserve partial-success availability, first-ready startup, independent historical catch-up and rumor-ID dedup. Use authenticated inner DM time and the persisted first activation for admission. Recovered eligible DMs follow the same at-most-once path as live delivery. See docs/STORAGE.md and docs/RELAYS.md.
 
 Sender authorization is ordinary middleware over authenticated identity authors, never wrapper or split encryption keys. Preserve absent versus empty allowlist semantics; authenticate and atomically claim the ID before middleware, and do not rerun middleware for rejected, failed or previously claimed input. Verify independent private history and outgoing delivery retry. See [access middleware](docs/ACCESS.md).
 

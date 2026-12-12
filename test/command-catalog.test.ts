@@ -128,7 +128,6 @@ function fixture(
     readRelays: [read],
     writeRelays: writes,
     blossomServers: [],
-    keySync: false as const,
     recovery: false as const,
   };
   const client = new Client({ ...options, database });
@@ -572,7 +571,6 @@ test("startup cancellation fences command publication after an unfinished regist
       writeRelays: writes,
       readRelays: [],
       database: ":memory:",
-      keySync: false,
       recovery: false,
     }),
     bot = new Bot(c);
@@ -1010,7 +1008,6 @@ test("known truncated startup snapshots fail closed before withdrawal or publica
       dmRelays: [dm],
       writeRelays: writes,
       readRelays: [],
-      keySync: false,
       recovery: false,
       database: ":memory:",
     }),

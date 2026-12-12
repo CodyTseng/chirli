@@ -12,7 +12,7 @@ Chirli is a Node.js SDK for Nostr private messages with text or attachments and 
 | Commands | `nipcd.ts`, `commands.ts`, `command-discovery.ts` | Pure schemas/parsing, durable public reconciliation, and read-only discovery |
 | Signers | `signer.ts`, `signers/`, `signers.ts` | Account capabilities and the internal protocol bridge |
 | Protocol | `protocol.ts`, `modes.ts`, `nip4e-compat.ts` | Envelope verification, mode policy and authenticated peer-key evidence |
-| Keys and metadata | `keys.ts`, `key-sync.ts`, `metadata.ts`, `messaging-metadata.ts`, `announcements.ts` | Key custody, device sync, verified metadata views and relay-list publication |
+| Keys and metadata | `keys.ts`, `metadata.ts`, `messaging-metadata.ts`, `announcements.ts` | Identity public key announcements, verified metadata and relay lists |
 | Network | `relay-pool.ts`, `relay.ts`, `subscription-manager.ts`, `inbox.ts` | Physical connections, bounded operations, reconnect demand and history recovery |
 | Persistence | `store.ts`, `storage.ts`, `storage-sqlite.ts` | Internal SQLite state and replaceable message/state persistence (`message-storage*.ts`) |
 
@@ -62,9 +62,9 @@ Background announcement retry only reconciles dirty/pending command state. Start
 
 ## Protocol and keys
 
-Default NIP-17 uses account-key NIP-44. Explicit NIP-4E mode keeps local split messaging keys while retaining account-key crypto for standard peers. Both modes accept supported standard and extension envelopes.
+Both modes use the signer’s identity key and accept standard and extension envelopes. Replies use the triggering seal's n key or its author's public key. Proactive sends use verified peer evidence. The mode selects the self-copy seal format and local namespace for messages, sessions, checkpoints and business work.
 
-The account keyring is shared across mode scopes; messages, sessions, checkpoints and business work are scoped separately. Rotation persists the candidate and signed declaration before publication, activates after ACK/durable commit, and retains configured retired keys. Unknown advertised own keys cannot be silently overwritten.
+Startup persists the signed identity declaration before publication. A failed publication can retry the same signed event. See [messaging identity](docs/KEYS.md) for upgrade behavior.
 
 A remote signer sees NIP-44 plaintext it processes. Operational signer failures remain retryable and prevent recovery checkpoints from advancing.
 
@@ -84,7 +84,7 @@ Protocol reference: PsstPsst checkout `5e6940fe6daa130d4143bf457078c3768202cc10`
 
 Tests cover protocol verification, persistence/restart, command reconciliation, lifecycle concurrency and application readiness. Offline examples use memory transport; loopback tests require socket binding. Optional `PSST_RELAY_BIN` and `PSST_SOURCE` tests exercise external reference implementations when configured. These checks do not establish physical-device interoperability or an independent security audit.
 
-See [API](docs/API.md), [command lifecycle](docs/NIP-CD.md), [key custody](docs/KEYS.md), [storage](docs/STORAGE.md), [recovery](docs/RECOVERY.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+See [API](docs/API.md), [command lifecycle](docs/NIP-CD.md), [messaging identity](docs/KEYS.md), [storage](docs/STORAGE.md), [recovery](docs/RECOVERY.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Sender authorization
 

@@ -47,13 +47,11 @@ Register each command with `bot.command(definition, handler)` before calling `st
 | `blossomServers` | Ordered upload servers; defaults to `https://blossom.jumble.social/`; `[]` disables file uploads |
 | `blossomDownloadOrigins` | Additional trusted HTTPS origins for uploaded blob URLs and incoming attachment downloads |
 | `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `psstpsst.sqlite.attachments` for an in-memory database |
-| `mode` | `nip17` default, or explicit `nip4e` split messaging keys |
-| `keyRotation` | Omitted/false, or split-mode rotation settings; see [keys](KEYS.md) |
+| `mode` | `nip17` (default) or `nip4e`. Both use the identity public key. The mode selects the self-copy format and local storage namespace. |
 | `reconnect` | Retry settings or false; enabled by default |
 | `recovery` | Bounded history settings or false; enabled by default |
 | `historyLimit` | Initial per-relay giftwrap request limit; default 500 |
 | `metadataCache` | Peer cache settings or false; see [relays](RELAYS.md) |
-| `keySync` | Same-identity split-key sync settings or false; see [keys](KEYS.md) |
 
 Omitted relay roles can inherit the verified account announcements. Built-in defaults fill roles with no usable announcement, and the `relays` shorthand explicitly supplies each omitted role. The account, mode and storage codec are fixed for a Bot's lifetime. Use a fresh database for this storage format; earlier pre-release databases are not migrated. Preserve credentials, this database and any storage key across restarts.
 
@@ -81,7 +79,7 @@ The live examples accept `CHIRLI_PROFILE_NAME`, `CHIRLI_PROFILE_BIO`, and `CHIRL
 
 | Method | Behavior |
 | --- | --- |
-| `start(options?)` | Resolve the signer, sync account announcements and configured profile, sync commands when enabled, open inboxes and retry pending deliveries. Pass `replaceEncryptionKey` only for [mode migration](KEYS.md#explicit-migration-and-upgrade). |
+| `start()` | Resolve the signer, announce the [identity public key](KEYS.md), sync relay lists, profile and enabled command announcements, open inboxes and retry pending deliveries. |
 | `idle()` | Drain ordered crypto intake and currently queued handlers |
 | `requestStop()` | Request shutdown from a handler without awaiting its own drain |
 | `stop()` | Cancel subscriptions/timers/recovery and drain current work; Bot stays reusable |
@@ -133,7 +131,7 @@ Callbacks are serial within a conversation or public root; different queues can 
 
 ### Subscriptions and direct intake
 
-Use `dm: true` with an explicit nonempty `dmRelays` list to open the private inbox. Chirli subscribes to kind 1059 with a `#p` filter for the Bot's public key, and uses `historyLimit` for the initial per-relay fetch (default 500). The `relays` shorthand cannot enable this inbox. Use `dm: "inherit"` to prefer the verified account inbox announcement and use the supplied list as a fallback. The DM switch controls automatic relay intake and recovery. Sending DMs, account announcements, key synchronization, and direct dispatch keep their existing behavior.
+Use `dm: true` with an explicit nonempty `dmRelays` list to open the private inbox. Chirli subscribes to kind 1059 with a `#p` filter for the Bot's public key, and uses `historyLimit` for the initial per-relay fetch (default 500). The `relays` shorthand cannot enable this inbox. Use `dm: "inherit"` to prefer the verified account inbox announcement and use the supplied list as a fallback. The DM switch controls automatic relay intake and recovery. Sending DMs, account announcements and direct dispatch keep their existing behavior.
 
 Set `subscriptions` in the constructor for other signed events, or call `bot.subscribe({ relays, filters })` to append one entry at a time. Each filter applies to its item's relays. The Bot starts with no custom subscriptions. Add entries before calling `start()` or after awaiting `stop()`. Registrations persist across restarts of the same Bot instance. `subscribe()` returns the Bot for chaining.
 
@@ -262,6 +260,10 @@ For a new top-level public note rather than a reply, `uploadFile()` supplies the
 
 ### Replies and references
 
+Private replies, file replies and reactions use the verified `n` public key from the triggering message's seal. If there is no `n` tag, they use the sender's account public key. These calls skip the sender's `10044` lookup. The Bot can still look up delivery relays.
+
+The stored incoming message retains the optional `sealKey` for delayed replies after a restart. Older records without this field use the sender's account public key. Proactive `send()` and `sendFile()` use peer key discovery, even when attaching a `replyTo` reference.
+
 To reference an earlier DM explicitly, pass its ID:
 
 ```ts
@@ -356,7 +358,7 @@ Custom `Transport` supplies `query`, `subscribe`, `publish` and `close`. Custom 
 
 `MessageStorage` implements `insert(account, entry)`, `query(account, options)` and `updateState(account, id, state)`. Entries include encoded payloads and diagnostic state. `sqliteMessageStorage(path)` supplies the default indexed backend. Bot creates and closes its default instance; supplied instances remain application-owned. Internal outbox, keys and metadata always use the `database` path. See [storage](STORAGE.md) for query and failure semantics.
 
-`refreshPeer(pubkey)`, `encryptionKeys()` and `rotateEncryptionKey()` expose peer refresh and public key-custody operations. See [keys](KEYS.md) for retention, own-declaration conflicts and mode changes.
+`refreshPeer(pubkey)` refreshes the peer’s messaging key and DM relays. The Bot publishes its own identity public key on startup. See [messaging identity](KEYS.md) for how existing declarations are handled.
 
 Exported `RelayError`, `SignerError`, `StorageEncryptionError` and `Nip4eCompatibilityError` distinguish operational failures. Relay diagnostics sanitize URLs/reasons; application error observers may still see sensitive business context. Optional timing observers cannot alter transport success. See [live diagnostics](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md#diagnose-slow-replies).
 

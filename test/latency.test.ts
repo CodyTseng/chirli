@@ -51,7 +51,7 @@ for (const mode of ["nip17", "nip4e"] as const)
         identity.sign({
           kind: 10044,
           created_at: 10,
-          tags: [["n", client.encryptionKeys().currentPublicKey]],
+          tags: [["n", client.pubkey]],
           content: "",
         }),
         ...[identity, peer].map((owner) =>

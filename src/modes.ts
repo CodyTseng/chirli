@@ -1,10 +1,7 @@
-import { getPublicKey } from "nostr-tools";
 import {
   compatibilityEnvelope,
   identitySplitEnvelope,
   identityMessagingKey,
-  splitKey,
-  splitEnvelope,
   standardEnvelope,
   timestamp,
   validateNip17Identity,
@@ -15,9 +12,9 @@ import {
 import { messagingMetadata, standardRelays } from "./metadata.js";
 import type { MessagingMetadata } from "./messaging-metadata.js";
 import { recordPeerMetadata } from "./nip4e-compat.js";
-import type { Store } from "./store.js";
+import type { Message, Store } from "./store.js";
 import type { Transport } from "./relay.js";
-import type { EncryptionKeys } from "./keys.js";
+import type { IdentityDeclaration } from "./keys.js";
 
 export type ProtocolMode = "nip4e" | "nip17";
 
@@ -48,7 +45,7 @@ export interface MessagingProtocol {
     store: Store,
     transport: Transport,
     discovery: string[],
-    input?: DecodedEnvelope,
+    input?: Message,
   ): Promise<Recipient[]>;
   remember(decoded: DecodedEnvelope, store: Store): void;
 }
@@ -64,11 +61,11 @@ export function protocolScope(mode: ProtocolMode, identity: Identity) {
   return mode === "nip17" ? `nip17:${identity.pubkey}` : identity.pubkey;
 }
 
-/** Mode selects the outgoing key, while authenticated peer evidence selects the wire profile. */
+/** Authenticated peer evidence selects the wire profile. Both modes use the signer for encryption. */
 export function createMessagingProtocol(
   mode: ProtocolMode,
   identity: Identity,
-  keys: EncryptionKeys,
+  keys: IdentityDeclaration,
   metadata?: MessagingMetadata,
   ownRelays: string[] = [],
 ): MessagingProtocol {
@@ -77,43 +74,36 @@ export function createMessagingProtocol(
     peer: string,
     store: Store,
     events: Awaited<ReturnType<typeof messagingMetadata>>,
-    input?: DecodedEnvelope,
+    input?: Message,
   ): PeerMetadata => {
+    let relays: string[];
+    try {
+      relays = standardRelays(events);
+    } catch {
+      if (!ownRelays.length) throw new Error("No DM relay fallback configured");
+      relays = metadata ? metadata.ownDmRelays(ownRelays) : [...ownRelays];
+    }
+    if (input) {
+      // Bind a reply to the authenticated seal of the specific message, even after restart.
+      if (input.sender !== peer || input.direction !== "incoming")
+        throw new Error("Invalid private reply target");
+      return {
+        encryptionPubkey: input.sealKey ?? peer,
+        envelope: input.sealKey ? identitySplitEnvelope : standardEnvelope,
+        relays,
+      };
+    }
     recordPeerMetadata(store, events);
-    const evidence = store.evidence(peer),
-      declaration = store.declaration(peer);
-    // Middleware can reply using authenticated, in-flight seal evidence without
-    // admitting the input body or its peer evidence to durable storage.
-    const incoming = input?.rumor.pubkey === peer ? input : undefined;
-    const incomingTime = incoming ? timestamp(incoming.rumor) : 0;
-    const preferIncoming =
-      incoming &&
-      (!evidence ||
-        incomingTime > evidence.time ||
-        (incomingTime === evidence.time && incoming.rumor.id < evidence.id));
-    const key = preferIncoming ? incoming.encryptionPubkey : evidence?.key;
-    if (declaration && !key) {
+    const key = store.evidence(peer)?.key;
+    if (store.declaration(peer) && !key) {
       throw new Error("No valid encryption key in peer NIP-4E declaration");
     }
     return {
       encryptionPubkey: key ?? peer,
-      relays: (() => {
-        try {
-          return standardRelays(events);
-        } catch {
-          if (ownRelays.length) {
-            return metadata ? metadata.ownDmRelays(ownRelays) : [...ownRelays];
-          }
-          throw new Error("No DM relay fallback configured");
-        }
-      })(),
-      envelope:
-        store.isSplitPeer(peer) ||
-        incoming?.seal.tags.some((tag) => tag[0] === "n")
-          ? mode === "nip4e"
-            ? splitEnvelope
-            : identitySplitEnvelope
-          : standardEnvelope,
+      envelope: store.isSplitPeer(peer)
+        ? identitySplitEnvelope
+        : standardEnvelope,
+      relays,
     };
   };
   const protocol: MessagingProtocol = {
@@ -132,6 +122,7 @@ export function createMessagingProtocol(
     },
     async recipients(peer, store, transport, discovery, input) {
       // Read independent snapshots concurrently; apply peer evidence only after own-key checks pass.
+      const kinds = input ? [10050] : [10044, 10050];
       const [, selfEvents, peerEvents] = await Promise.all([
         keys.prepare(),
         metadata
@@ -140,13 +131,12 @@ export function createMessagingProtocol(
         peer === identity.pubkey
           ? Promise.resolve(undefined)
           : metadata
-            ? metadata.read(peer, [10044, 10050])
-            : messagingMetadata(peer, [10044, 10050], transport, discovery),
+            ? metadata.read(peer, kinds)
+            : messagingMetadata(peer, kinds, transport, discovery),
       ]);
       const self = {
         pubkey: identity.pubkey,
-        encryptionPubkey:
-          mode === "nip4e" ? getPublicKey(splitKey(identity)) : identity.pubkey,
+        encryptionPubkey: identity.pubkey,
         relays: (() => {
           try {
             return standardRelays(selfEvents);
@@ -154,7 +144,7 @@ export function createMessagingProtocol(
             return [...ownRelays];
           }
         })(),
-        envelope: mode === "nip4e" ? splitEnvelope : standardEnvelope,
+        envelope: mode === "nip4e" ? identitySplitEnvelope : standardEnvelope,
       };
       return peerEvents
         ? [

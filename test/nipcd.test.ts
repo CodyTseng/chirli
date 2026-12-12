@@ -815,26 +815,15 @@ test("a configured DM relay is not proof of invocation provenance; duplicate int
   bot.handle(() => {
     fallback++;
   });
-  const { getPublicKey } = await import("../src/index.js");
   try {
     await bot.start();
     const r = rumor(sender.pubkey, receiver.pubkey, "/echo");
-    const unknown = await wrap(
-      r,
-      sender,
-      receiver.pubkey,
-      getPublicKey(receiver.encryptionKey),
-    );
+    const unknown = await wrap(r, sender, receiver.pubkey, receiver.pubkey);
     await client.receive(unknown, "live");
     await client.idle();
     assert.equal(commands, 0);
     assert.equal(fallback, 1);
-    const duplicate = await wrap(
-      r,
-      sender,
-      receiver.pubkey,
-      getPublicKey(receiver.encryptionKey),
-    );
+    const duplicate = await wrap(r, sender, receiver.pubkey, receiver.pubkey);
     assert.equal(
       await client.receive(duplicate, "live", { relay: url }),
       false,
@@ -845,7 +834,7 @@ test("a configured DM relay is not proof of invocation provenance; duplicate int
       rumor(sender.pubkey, receiver.pubkey, "/echo"),
       sender,
       receiver.pubkey,
-      getPublicKey(receiver.encryptionKey),
+      receiver.pubkey,
     );
     await client.receive(fresh, "live", { relay: url });
     await client.idle();

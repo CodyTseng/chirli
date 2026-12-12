@@ -31,6 +31,7 @@ function configurations(
   // @ts-expect-error The inherited inbox also requires explicit fallback relays.
   void new Bot({ signer, dm: "inherit", relays: ["wss://inbox.example"] });
   void new Bot({ signer, transportOptions: { eoseTimeoutMs: 25000 } });
+  // @ts-expect-error Both modes use the identity public key.
   void new Bot({ signer, mode: "nip4e", keyRotation: { intervalMs: 1000 } });
   // @ts-expect-error Replacing internal persistence is not supported.
   void new Bot({ signer, storage: messageStorage, database: ":memory:" });
@@ -40,8 +41,10 @@ function configurations(
     transport,
     transportOptions: { eoseTimeoutMs: 1000 },
   });
-  // @ts-expect-error Rotation requires split-key mode.
-  void new Bot({ signer, mode: "nip17", keyRotation: { intervalMs: 1000 } });
+  // @ts-expect-error No separate device key is synchronized.
+  void new Bot({ signer, keySync: false });
+  // @ts-expect-error Startup no longer accepts a previous encryption key.
+  void new Bot(options).start({ replaceEncryptionKey: "old" });
   // @ts-expect-error Account resolution belongs to the signer.
   void new Bot({ signer, identity: { pubkey: "invalid" } });
   // @ts-expect-error Signer capabilities are required.

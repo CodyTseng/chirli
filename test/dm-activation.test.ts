@@ -67,7 +67,6 @@ test("first activation ignores older DMs but admits new initial and live copies 
       relays: [relay],
       transport: wire,
       database: join(temp, "state.sqlite"),
-      keySync: false,
       recovery: false,
     });
     bot.use(async (ctx, next) => {
@@ -188,7 +187,6 @@ test("an uninitialized relay scans from persisted first activation minus giftwra
     identity: owner,
     relays: [relay],
     database: join(temp, "state.sqlite"),
-    keySync: false as const,
   };
   let client = new Client({
     ...options,
@@ -259,7 +257,6 @@ test("stopping during manual catch-up leaves the old checkpoint and lets restart
   const client = new Client({
     identity,
     relays: [relay],
-    keySync: false,
     database: ":memory:",
     transport: memoryWire({
       subscribe: (_urls, filter, receive) => {

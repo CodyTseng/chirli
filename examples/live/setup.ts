@@ -8,7 +8,7 @@ Usage: npm run bot:init [-- --relays wss://YOUR_RELAY,wss://ANOTHER_RELAY]
 Omitting relay flags uses separate PsstPsst DM/read/write/discovery defaults; initialization itself makes no network calls.
 Options: --dm-relays URL,URL  --read-relays URL,URL  --write-relays URL,URL  --discovery-relays URL,URL
          --file .env.chirli  --database .chirli/bot.sqlite  --allow HEX_IDENTITY,HEX_IDENTITY
-         --mode nip4e  --rotation-days 30
+         --mode nip4e
 Use --discovery-relays "" to disable extra announcements.
 Omit --allow for all authenticated senders; --allow "" denies all incoming senders.
 An existing config file is never overwritten. Secrets are written with mode 0600, not printed.`;
@@ -29,7 +29,6 @@ try {
           "--database",
           "--allow",
           "--mode",
-          "--rotation-days",
         ].includes(args[i]) ||
         args[i + 1] === undefined ||
         args[i + 1].startsWith("--") ||
@@ -41,17 +40,6 @@ try {
     const mode = flags.get("--mode") ?? "nip17";
     if (mode !== "nip17" && mode !== "nip4e")
       throw new ConfigurationError("--mode must be nip17 or nip4e.");
-    const days = flags.get("--rotation-days");
-    if (
-      days !== undefined &&
-      (mode !== "nip4e" ||
-        !/^\d+$/.test(days) ||
-        !Number.isSafeInteger(Number(days) * 86_400_000) ||
-        Number(days) < 1)
-    )
-      throw new ConfigurationError(
-        "--rotation-days requires nip4e and a positive whole-day interval.",
-      );
     const file = resolve(flags.get("--file") ?? ".env.chirli");
     if (!basename(file).startsWith(".env"))
       throw new ConfigurationError(
@@ -78,7 +66,6 @@ try {
       CHIRLI_MODE: mode,
     };
     if (allow !== undefined) fields.CHIRLI_ALLOWLIST = allow.join(",");
-    if (days !== undefined) fields.CHIRLI_ROTATION_DAYS = days;
     for (const [flag, key] of [
       ["--relays", "CHIRLI_RELAYS"],
       ["--dm-relays", "CHIRLI_DM_RELAYS"],

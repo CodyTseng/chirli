@@ -23,6 +23,8 @@ export interface Message {
   source: "live" | "history";
   direction: "incoming" | "outgoing";
   rumor: Rumor;
+  /** Authenticated n tag on this incoming message's seal, when present. */
+  sealKey?: string;
   file?: FileAttachment;
   relay?: string;
   /** ID of the private parent referenced in the encrypted message. */

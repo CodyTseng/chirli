@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { setImmediate } from "node:timers/promises";
 import { join } from "node:path";
-import { getEventHash, type Event } from "nostr-tools";
+import { getEventHash, getPublicKey, type Event } from "nostr-tools";
 import { npubEncode } from "nostr-tools/nip19";
 import {
   Bot,
@@ -14,6 +15,9 @@ import {
 } from "../src/index.js";
 import {
   localNip17Identity,
+  localIdentity,
+  splitEnvelope,
+  unwrap,
   rumor,
   wrap,
   standardEnvelope,
@@ -407,5 +411,177 @@ test("context and delayed methods capture safe snapshots before caller mutation"
     );
   } finally {
     await bot.close();
+  }
+});
+
+test("immediate and delayed replies use each seal independently of peer declarations", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "chirli-seal-"));
+  const signer = nsecSigner(generateSecretKey());
+  const secret = generateSecretKey();
+  const standard = localNip17Identity(secret),
+    split = localIdentity(secret),
+    other = localIdentity(secret);
+  const wire = new MemoryRelay().transport();
+  const queries: number[][] = [];
+  const sent: Event[] = [];
+  const open = () =>
+    new Bot({
+      signer,
+      database: join(dir, "db.sqlite"),
+      dm: true,
+      dmRelays: urls,
+      relays: urls,
+      transport: {
+        ...wire,
+        async query(relays, filter) {
+          if (filter.authors?.includes(standard.pubkey))
+            queries.push(filter.kinds ?? []);
+          return wire.query(relays, filter);
+        },
+        async publish(relays, event) {
+          if (event.kind === 1059 && event.tags[0][1] === standard.pubkey)
+            sent.push(event);
+          await wire.publish(relays, event);
+        },
+      },
+    });
+  let bot = open();
+  try {
+    await wire.publish(
+      urls,
+      await other.sign({
+        kind: 10044,
+        created_at: Math.floor(Date.now() / 1000) + 100,
+        tags: [["n", getPublicKey(other.encryptionKey)]],
+        content: "",
+      }),
+    );
+    bot.handle(async (ctx) => {
+      await ctx.reply("immediate");
+    });
+    await bot.start();
+    const first = rumor(split.pubkey, bot.pubkey, "split");
+    await bot.dispatch(
+      await wrap(first, split, bot.pubkey, bot.pubkey, splitEnvelope),
+    );
+    await bot.idle();
+    assert.equal(
+      unwrap(sent[0], split, splitEnvelope)?.rumor.content,
+      "immediate",
+    );
+    assert.deepEqual(queries, [[10002], [10050]]);
+    // An inbox-only lookup cannot satisfy subsequent proactive key discovery.
+    await bot.send(standard.pubkey, "proactive");
+    assert.equal(
+      unwrap(sent[1], other, splitEnvelope)?.rumor.content,
+      "proactive",
+    );
+    assert.deepEqual(queries.splice(2), [[10002], [10044, 10050]]);
+    queries.length = 0;
+    const second = rumor(standard.pubkey, bot.pubkey, "no n");
+    await bot.dispatch(
+      await wrap(second, standard, bot.pubkey, bot.pubkey, {
+        ...standardEnvelope,
+        tags: () => [["client", "test"]],
+      }),
+    );
+    await bot.idle();
+    assert.equal(
+      unwrap(sent[2], standard, standardEnvelope)?.rumor.content,
+      "immediate",
+    );
+    assert.equal(queries.length, 0);
+    await bot.close();
+    bot = open();
+    await bot.start();
+    await bot.reply(copy(first), "delayed split");
+    await bot.reply(copy(second), "delayed standard");
+    assert.equal(
+      unwrap(sent[3], split, splitEnvelope)?.rumor.content,
+      "delayed split",
+    );
+    assert.equal(
+      unwrap(sent[4], standard, standardEnvelope)?.rumor.content,
+      "delayed standard",
+    );
+    assert.deepEqual(queries, [[10002], [10050]]);
+  } finally {
+    await bot.close();
+    await signer.close();
+    wire.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("cold replies share an inbox lookup without waiting for a peer key refresh", async () => {
+  const wire = new MemoryRelay().transport();
+  const signer = nsecSigner(generateSecretKey());
+  const peer = localIdentity();
+  const inbox = "ws://peer-inbox.invalid";
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const queries: number[][] = [];
+  const replies: string[] = [];
+  const bot = new Bot({
+    signer,
+    database: ":memory:",
+    dm: true,
+    dmRelays: urls,
+    relays: urls,
+    transport: {
+      ...wire,
+      async query(relays, filter) {
+        if (filter.authors?.includes(peer.pubkey)) {
+          queries.push(filter.kinds ?? []);
+          if (filter.kinds?.includes(10044)) await gate;
+        }
+        return wire.query(relays, filter);
+      },
+      async publish(relays, event) {
+        if (event.kind === 1059 && event.tags[0][1] === peer.pubkey) {
+          assert.deepEqual(relays, [inbox]);
+          const decoded = unwrap(event, peer, splitEnvelope);
+          assert.ok(decoded);
+          replies.push(decoded.rumor.content);
+        }
+        await wire.publish(relays, event);
+      },
+    },
+  });
+  try {
+    await wire.publish(
+      urls,
+      await peer.sign({
+        kind: 10050,
+        created_at: 10,
+        tags: [["relay", inbox]],
+        content: "",
+      }),
+    );
+    await bot.start();
+    const message = rumor(peer.pubkey, bot.pubkey, "ping");
+    await bot.dispatch(
+      await wrap(message, peer, bot.pubkey, bot.pubkey, splitEnvelope),
+    );
+    await bot.idle();
+    const work: Promise<unknown>[] = [bot.refreshPeer(peer.pubkey)];
+    try {
+      // Only the full lookup is suspended. All other I/O is in memory.
+      await setImmediate();
+      assert.deepEqual(queries, [[10002], [10044, 10050]]);
+      work.push(bot.reply(message, "one"), bot.reply(message, "two"));
+      await setImmediate();
+      assert.deepEqual(queries.slice(2), [[10002], [10050]]);
+      assert.deepEqual(replies.sort(), ["one", "two"]);
+    } finally {
+      release();
+      await Promise.all(work);
+    }
+  } finally {
+    await bot.close();
+    await signer.close();
+    wire.close();
   }
 });

@@ -16,12 +16,11 @@ export type Rumor = Omit<Event, "sig">;
 
 export interface Identity {
   pubkey: string;
-  /** Split messaging key in nip4e; identity secret itself in nip17. */
+  /** Local protocol fixture key for producing peer envelopes. */
   encryptionKey?: Uint8Array;
   /** Legacy identity-key crypto capability; identityEncryption also works in either mode. */
   messaging?: MessagingKey;
-  oldEncryptionKeys?: Uint8Array[];
-  /** Identity-key NIP-44 capability, also required in split mode for standard peers. */
+  /** Identity-key NIP-44 capability used by both Bot modes. */
   identityEncryption?: MessagingKey;
   sign(template: EventTemplate): Promise<Event>;
 }
@@ -53,7 +52,7 @@ export function localNip17Identity(
 /** Matches Client's default NIP-17 mode. Caller owns persistence of the identity secret. */
 export const createIdentity = localNip17Identity;
 
-/** Explicit split-key identity; select Client mode: nip4e. */
+/** Peer fixture with a separate encryption key. */
 export const createSplitIdentity = localIdentity;
 
 export const hexKey = (s: unknown): s is string =>
@@ -172,9 +171,9 @@ export function localMessagingKey(key: Uint8Array): MessagingKey {
   };
 }
 
-export function splitKey(identity: Identity): Uint8Array {
+function splitKey(identity: Identity): Uint8Array {
   if (!identity.encryptionKey) {
-    throw new Error("nip4e requires a local, separate messaging encryptionKey");
+    throw new Error("Split peer fixture requires an encryption key");
   }
   return identity.encryptionKey;
 }
@@ -191,10 +190,7 @@ const randomPast = () =>
   Math.floor(Date.now() / 1000) - Math.floor(Math.random() * 172800);
 
 export const splitEnvelope: EnvelopePolicy = {
-  keys: (identity) =>
-    [splitKey(identity), ...(identity.oldEncryptionKeys ?? [])].map(
-      localMessagingKey,
-    ),
+  keys: (identity) => [localMessagingKey(splitKey(identity))],
   tags: (identity) => [["n", getPublicKey(splitKey(identity))]],
   sealTime: (r) => r.created_at,
   senderKey: (seal) => seal.tags.find((t) => t[0] === "n")?.[1],
@@ -229,9 +225,7 @@ export function validateNip17Identity(identity: Identity): void {
     identity.encryptionKey &&
     getPublicKey(identity.encryptionKey) !== identity.pubkey
   ) {
-    throw new Error(
-      "nip17 requires the identity secret; select mode: nip4e explicitly for a separate encryptionKey",
-    );
+    throw new Error("nip17 requires the identity secret or signer capability");
   }
 }
 
@@ -249,25 +243,15 @@ export const standardEnvelope: EnvelopePolicy = {
 /** Accept standard seals or the explicit, authenticated PsstPsst split-key extension. */
 export const compatibilityEnvelope: EnvelopePolicy = {
   ...standardEnvelope,
-  keys: (identity) => {
-    const keys = [identity.encryptionKey, ...(identity.oldEncryptionKeys ?? [])]
-      .filter(
-        (key): key is Uint8Array =>
-          !!key && getPublicKey(key) !== identity.pubkey,
-      )
-      .map(localMessagingKey);
-    return [...keys, identityMessagingKey(identity)];
+  senderKey: (seal) => {
+    const tag = seal.tags.find((tag) => tag[0] === "n");
+    return tag ? tag[1] : seal.pubkey;
   },
-  senderKey: (seal) =>
-    seal.tags.length === 0
-      ? seal.pubkey
-      : seal.tags.find((tag) => tag[0] === "n")?.[1],
 };
 
 /** PsstPsst requires n even when the sender encrypts with its identity key. */
 export const identitySplitEnvelope: EnvelopePolicy = {
   ...compatibilityEnvelope,
-  keys: (identity) => [identityMessagingKey(identity)],
   tags: (identity) => [["n", identity.pubkey]],
   sealTime: (rumor) => rumor.created_at,
 };
@@ -402,7 +386,7 @@ function* decode(
       } catch (error) {
         if (error instanceof SignerError) {
           throw error;
-        } /* Try retained keys without logging secrets. */
+        }
       }
     }
   } catch (error) {
@@ -467,16 +451,4 @@ export async function unwrapAsync(
     }
   }
   return step.value;
-}
-
-export function announcement(
-  identity: Identity,
-  now = Math.floor(Date.now() / 1000),
-): Promise<Event> {
-  return signChecked(identity, {
-    kind: 10044,
-    created_at: now,
-    tags: [["n", getPublicKey(splitKey(identity))]],
-    content: "",
-  });
 }

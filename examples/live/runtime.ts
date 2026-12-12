@@ -104,16 +104,13 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
 
     phase = "storage";
     mkdirSync(dirname(config.database), { recursive: true, mode: 0o700 });
-    const keyMode = config.rotation
-      ? { mode: "nip4e" as const, keyRotation: config.rotation }
-      : { mode: config.mode, keyRotation: false as const };
     const hasCommonRelays = !!process.env.CHIRLI_RELAYS?.trim();
     const hasDmRelays =
       hasCommonRelays || process.env.CHIRLI_DM_RELAYS !== undefined;
     bot = new Bot<S>({
       signer,
       transport: wire,
-      ...keyMode,
+      mode: config.mode,
       storageKey: config.storageKey,
       database: config.database,
       dm: hasDmRelays ? true : "inherit",
@@ -127,7 +124,6 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
           ? config.writeRelays
           : undefined,
       discoveryRelays: config.discoveryRelays,
-      keySync: config.keySync,
       profile: config.profile,
     });
 

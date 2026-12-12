@@ -17,15 +17,9 @@ export type LiveConfiguration = {
   mode: "nip17" | "nip4e";
   profile: ProfileOptions;
   allowlist?: string[];
-  rotation?: {
-    intervalMs: number;
-    retainLegacyKeys: number;
-    legacyMaxAgeMs?: number;
-  };
   outboxRetryMs: number;
   timing: boolean;
   relayTimeoutMs: number | undefined;
-  keySync: false | { timeoutMs: number };
 } & (
   | { bunker: string; bunkerClientKey: Uint8Array }
   | { bunker?: undefined; bunkerClientKey?: Uint8Array }
@@ -127,41 +121,6 @@ export function configuration(env: NodeJS.ProcessEnv): LiveConfiguration {
     throw new ConfigurationError(
       "CHIRLI_DATABASE must be a persistent file path for these live bots.",
     );
-  let rotation: LiveConfiguration["rotation"];
-  if (env.CHIRLI_ROTATION_DAYS !== undefined) {
-    if (mode !== "nip4e")
-      throw new ConfigurationError(
-        "CHIRLI_ROTATION_DAYS requires CHIRLI_MODE=nip4e.",
-      );
-    const intervalMs =
-      positive(env.CHIRLI_ROTATION_DAYS, "CHIRLI_ROTATION_DAYS") * 86_400_000;
-    const retainLegacyKeys = positive(
-      env.CHIRLI_LEGACY_KEYS,
-      "CHIRLI_LEGACY_KEYS",
-      5,
-    );
-    const legacyMaxAgeMs =
-      env.CHIRLI_LEGACY_MAX_DAYS === undefined
-        ? undefined
-        : positive(env.CHIRLI_LEGACY_MAX_DAYS, "CHIRLI_LEGACY_MAX_DAYS") *
-          86_400_000;
-    if (
-      !Number.isSafeInteger(intervalMs) ||
-      intervalMs > Number.MAX_SAFE_INTEGER / 2 ||
-      retainLegacyKeys > 100 ||
-      (legacyMaxAgeMs !== undefined && !Number.isSafeInteger(legacyMaxAgeMs))
-    )
-      throw new ConfigurationError(
-        "Rotation settings exceed supported bounds.",
-      );
-    rotation = { intervalMs, retainLegacyKeys, legacyMaxAgeMs };
-  } else if (
-    env.CHIRLI_LEGACY_KEYS !== undefined ||
-    env.CHIRLI_LEGACY_MAX_DAYS !== undefined
-  )
-    throw new ConfigurationError(
-      "Set CHIRLI_ROTATION_DAYS when configuring automatic legacy retention.",
-    );
   const outboxRetryMs = positive(
     env.CHIRLI_OUTBOX_RETRY_MS,
     "CHIRLI_OUTBOX_RETRY_MS",
@@ -181,20 +140,6 @@ export function configuration(env: NodeJS.ProcessEnv): LiveConfiguration {
   )
     throw new ConfigurationError(
       "CHIRLI_RELAY_TIMEOUT_MS must be in 100..120000.",
-    );
-  if (
-    env.CHIRLI_KEY_SYNC !== undefined &&
-    !["0", "1"].includes(env.CHIRLI_KEY_SYNC)
-  )
-    throw new ConfigurationError("CHIRLI_KEY_SYNC must be 0 or 1.");
-  const syncTimeout = positive(
-    env.CHIRLI_KEY_SYNC_TIMEOUT_MS,
-    "CHIRLI_KEY_SYNC_TIMEOUT_MS",
-    30000,
-  );
-  if (syncTimeout < 100 || syncTimeout > 120000)
-    throw new ConfigurationError(
-      "CHIRLI_KEY_SYNC_TIMEOUT_MS must be in 100..120000.",
     );
   const common = env.CHIRLI_RELAYS?.trim()
     ? relayURLs(env.CHIRLI_RELAYS)
@@ -227,7 +172,6 @@ export function configuration(env: NodeJS.ProcessEnv): LiveConfiguration {
         : relayURLs(env.CHIRLI_WRITE_RELAYS),
     database,
     mode,
-    rotation,
     outboxRetryMs,
     relayTimeoutMs,
     profile: {
@@ -235,7 +179,6 @@ export function configuration(env: NodeJS.ProcessEnv): LiveConfiguration {
       bio: env.CHIRLI_PROFILE_BIO,
       lightningAddress: env.CHIRLI_PROFILE_LIGHTNING_ADDRESS,
     },
-    keySync: env.CHIRLI_KEY_SYNC === "0" ? false : { timeoutMs: syncTimeout },
     timing: env.CHIRLI_TIMING === "1",
     allowlist:
       env.CHIRLI_ALLOWLIST === undefined

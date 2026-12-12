@@ -28,7 +28,7 @@ Before opening its inboxes, Chirli reads the account’s newest verified `10002`
 
 | Kind | Published data | Targets |
 | --- | --- | --- |
-| `10044` | Messaging key | Write and DM relays |
+| `10044` | Identity public key | Write and DM relays |
 | `10002` | Read and write relay roles | Write + discovery relays |
 | `10050` | Inbox relay URLs | Write + discovery relays, plus DM relays |
 | `10063` | Ordered Blossom server list | Write + discovery relays |
@@ -65,9 +65,9 @@ An injected transport is application-owned. Its raw subscriptions report readine
 
 The Bot subscribes to its own verified `10044` and `10050` events on its write and DM relays. This view informs routing and key checks. Changing an advertised inbox does not reconfigure the Bot's actual subscriptions. Recreate the Bot with the new `dmRelays` to change them.
 
-For a peer, Chirli first looks up the latest verified NIP-65 list (`10002`) on `discoveryRelays`. Both `r` tags marked `write` and unmarked `r` tags supply write relays. Lists with more than eight distinct valid write URLs are ignored. To look up the messaging key (`10044`) and DM inbox list (`10050`), Chirli makes one lookup across at most five distinct URLs, taking the peer's eligible write relays first, then the configured discovery, write and DM relays in that order. Giftwrap delivery uses the separate DM inbox list (`10050`).
+For a peer, Chirli first looks up the latest verified NIP-65 list (`10002`) on `discoveryRelays`. Both `r` tags marked `write` and unmarked `r` tags supply write relays. Lists with more than eight distinct valid write URLs are ignored. Replies look up only the inbox list (`10050`) at this step because the incoming seal provides the reply key. Proactive sends and explicit refreshes request the messaging key (`10044`) and inbox list together. Chirli queries at most five distinct URLs, taking the peer's eligible write relays first, then the configured discovery, write and DM relays in that order. Giftwrap delivery uses the separate DM inbox list (`10050`).
 
-Peer metadata stays in memory. It can be refreshed in the background, and a newer authenticated seal can supersede cached key evidence.
+The in-memory peer cache supports background refresh. Replies reuse cached inbox lists but never wait for an in-progress key lookup. Concurrent replies to the same peer share one inbox lookup. An inbox-only refresh does not count as a fresh messaging key lookup. Cached key evidence never overrides the seal of a message being answered.
 
 | `metadataCache` setting | Default |
 | --- | --- |

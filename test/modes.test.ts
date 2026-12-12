@@ -70,11 +70,6 @@ test("explicit mode configuration: default compatibility and unified-key validat
     /identity secret/,
   );
   const unified = localNip17Identity();
-  const retained = new Client({
-    ...options({ ...unified, oldEncryptionKeys: [generateSecretKey()] }),
-    mode: "nip17",
-  });
-  await retained.close();
   assert.throws(
     () => new Client({ ...options(unified), mode: "unknown" as ProtocolMode }),
     /Unsupported protocol mode/,
@@ -328,7 +323,7 @@ for (const mode of ["nip4e", "nip17"] as const) {
       assert.ok(message);
       const r = message.rumor;
       const policy = mode === "nip17" ? standardEnvelope : undefined;
-      const key = mode === "nip17" ? b.pubkey : getPublicKey(b.encryptionKey);
+      const key = b.pubkey;
       assert.equal(
         await bob.receive(await wrap(r, a, b.pubkey, key, policy), "live"),
         false,
@@ -450,7 +445,7 @@ test("mode namespace isolates claimed inputs, accepted history, outbox, sessions
   const relay = await testRelay(),
     dir = await mkdtemp(join(tmpdir(), "psst-mode-scope-"));
   const secret = generateSecretKey(),
-    split = localIdentity(secret),
+    split = localNip17Identity(secret),
     pure = localNip17Identity(secret),
     sender = localNip17Identity(),
     key = generateSecretKey();

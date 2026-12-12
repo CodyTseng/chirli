@@ -33,10 +33,8 @@ The storage and command-restart demos use isolated temporary files and remove th
 | [Signers](signers.ts) | `npm run example:signers` | A signer-only application boundary |
 | [Typed commands](nipcd.ts) | `npm run example:nipcd` | Zod validation, authorization, publication and restart withdrawal |
 | [Interoperability](interop.ts) | `npm run example:interop` | Exchange messages between protocol modes |
-| [Key rotation](rotation.ts) | `npm run example:rotation` | Retained keys support delayed senders |
 | [Custom storage](storage.ts) | `npm run example:storage` | Custom message history and internal session recovery |
 | [Allowlist](allowlist.ts) | `npm run example:allowlist` | Reject senders before persistence and handlers |
-| [Device key sync](key-sync.ts) | `npm run example:key-sync` | Two devices sharing an account synchronize split keys |
 
 Compiled demos live in `dist/examples/` and import the public `chirli` export. You can also run them with Node, for example `node dist/examples/commands.js`.
 

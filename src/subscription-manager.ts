@@ -37,13 +37,6 @@ export class SubscriptionManager {
     return reopened.length > 0;
   }
 
-  recoverDirectMessages(report: (error: unknown) => void): void {
-    for (const subscription of this.active) {
-      if (subscription.receivesDirectMessages)
-        void subscription.sync().catch(report);
-    }
-  }
-
   async syncHistory() {
     return (
       await Promise.all(

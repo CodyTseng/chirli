@@ -175,7 +175,7 @@ test("actual current PsstPsst envelope functions interoperate in both directions
 });
 
 for (const kind of ["local", "nsec", "bunker"] as const) {
-  test(`${kind}: nip17 identity-key service exchanges live commands/replies with a separate-key peer`, async () => {
+  test(`${kind}: nip17 identity-key service exchanges live commands/replies with a NIP-4E peer`, async () => {
     const remote = kind === "bunker" ? await mockBunker() : undefined,
       relay = remote ? undefined : await testRelay(),
       url = remote?.relay ?? relay?.url;
@@ -189,9 +189,9 @@ for (const kind of ["local", "nsec", "bunker"] as const) {
         ? nsecSigner(nsecEncode(generateSecretKey()))
         : undefined;
     const identity = signer
-        ? await identityFromSigner(signer, { mode: "nip17" })
+        ? await identityFromSigner(signer)
         : localNip17Identity(),
-      peerIdentity = localIdentity();
+      peerIdentity = localNip17Identity();
     const wire = new WebSocketTransport(5000, (t) => identity.sign(t)),
       events: Event[] = [];
     const transport: Transport = {
@@ -444,7 +444,7 @@ test("no automatic key publication on lifecycle; matching/fresh declarations are
     await client.close();
   }
 });
-test("a conflicting or malformed own declaration blocks announce/start/send without overwriting it", async () => {
+test("malformed declarations block startup and sending, while a valid old key is replaced on announcement", async () => {
   for (const key of [getPublicKey(generateSecretKey()), "invalid"]) {
     const identity = localNip17Identity(),
       claim = await identity.sign({
@@ -465,17 +465,22 @@ test("a conflicting or malformed own declaration blocks announce/start/send with
     try {
       const code =
         key === "invalid" ? "NIP4E_DECLARATION_INVALID" : "NIP4E_KEY_CONFLICT";
-      await assert.rejects(
-        client.announce(),
-        (error) =>
-          error instanceof Nip4eCompatibilityError && error.code === code,
-      );
       await assert.rejects(client.start(), Nip4eCompatibilityError);
       await assert.rejects(
         client.send(getPublicKey(generateSecretKey()), "must not send"),
         Nip4eCompatibilityError,
       );
-      assert.equal(fixture.published.length, 0);
+      if (key === "invalid") {
+        await assert.rejects(
+          client.announce(),
+          (error) =>
+            error instanceof Nip4eCompatibilityError && error.code === code,
+        );
+        assert.equal(fixture.published.length, 0);
+      } else {
+        await client.announce();
+        assert.deepEqual(fixture.published[0].tags, [["n", identity.pubkey]]);
+      }
       assert.equal(fixture.subscriptions, 0);
       assert.equal(client.store.outbox().length, 0);
       assert.equal(getPublicKey(identity.encryptionKey), identity.pubkey);
@@ -508,21 +513,12 @@ test("conflict evidence survives restart and incomplete later relay views; owner
   };
   let client = new Client(options);
   try {
-    await assert.rejects(client.announce(), Nip4eCompatibilityError);
+    await assert.rejects(client.start(), Nip4eCompatibilityError);
     await client.close();
     view = [];
     client = new Client(options);
-    await assert.rejects(client.announce(), Nip4eCompatibilityError);
+    await assert.rejects(client.start(), Nip4eCompatibilityError);
     assert.equal(fixture.published.length, 0);
-    view = [
-      await identity.sign({
-        kind: 10044,
-        created_at: 11,
-        tags: [["n", identity.pubkey]],
-        content: "",
-      }),
-    ];
-    await client.refreshPeer(identity.pubkey);
     await client.announce();
     assert.deepEqual(
       fixture.published.map((event) => event.kind),
@@ -531,20 +527,21 @@ test("conflict evidence survives restart and incomplete later relay views; owner
     view = [
       await identity.sign({
         kind: 10044,
-        created_at: 12,
+        created_at: fixture.published[0].created_at + 1,
         tags: [["n", other]],
         content: "",
       }),
     ];
     await client.refreshPeer(identity.pubkey);
-    await assert.rejects(client.announce(), Nip4eCompatibilityError);
-    assert.equal(fixture.published.length, 4);
+    await client.announce();
+    assert.equal(fixture.published.length, 5);
+    assert.ok(fixture.published[4].created_at > view[0].created_at);
   } finally {
     await client.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
-test("failed self lookup blocks a new key claim, and legacy false still announces the identity key", async () => {
+test("failed self lookup blocks a new key claim, and startup announces the identity key", async () => {
   const identity = localNip17Identity(),
     fixture = simulated(() => {
       throw new Error("offline");

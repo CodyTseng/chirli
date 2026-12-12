@@ -54,6 +54,6 @@ Closing releases the session without logout or deletion of remote credentials. T
 
 ## Messaging keys and failures
 
-Default NIP-17 uses signer NIP-44. Explicit `mode:'nip4e'` generates/restores local split messaging keys; signer NIP-44 remains necessary for standard peers. Changing signer backend does not change Bot handlers, command registration, sessions or message processing.
+Both modes use signer NIP-44 for DMs, including messages to peers that advertise a separate key. A remote signer processes the DM plaintext.
 
 Operational failures should raise `SignerError`. They remain retryable and prevent history checkpoint advancement. Ordinary decryption errors indicate invalid ciphertext. See [interoperability](INTEROPERABILITY.md) for key selection and [security](../SECURITY.md) for remote-signer trust boundaries.

@@ -172,7 +172,7 @@ for (const [name, Adapter] of [
     },
     false,
   );
-  test(`${name}: no-key rotation/history restart works; codec mismatch cannot overwrite account state`, async () => {
+  test(`${name}: plaintext history survives restart; codec mismatch cannot overwrite account state`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "chirli-codec-"));
     const path = join(directory, "core.sqlite"),
       identity = localNip17Identity(),
@@ -193,27 +193,20 @@ for (const [name, Adapter] of [
     let client = new Client(options);
     try {
       await client.announce();
-      const old = client.encryptionKeys().currentPublicKey;
-      await client.rotateEncryptionKey();
-      const current = client.encryptionKeys().currentPublicKey;
       client.store.saveSession(peer.pubkey, { label: "plaintext session" });
       await client.close();
       const storage = new SQLiteStorage(path);
       try {
-        const plain = storage.getKeyring(identity.pubkey);
-        assert.ok(plain);
-        assert.ok(plain.startsWith("chirli:plain:v1:"));
-        assert.ok(plain.includes("secret"));
+        assert.equal(storage.getKeyring(identity.pubkey), undefined);
         assert.throws(
           () => new Client({ ...options, storageKey: generateSecretKey() }),
           StorageEncryptionError,
         );
-        assert.equal(storage.getKeyring(identity.pubkey), plain);
+        assert.equal(storage.getKeyring(identity.pubkey), undefined);
       } finally {
         storage.close();
       }
       client = new Client({ ...options, transport: relay.transport() });
-      assert.equal(client.encryptionKeys().currentPublicKey, current);
       assert.equal(
         client.store.session<{ label: string }>(peer.pubkey)?.label,
         "plaintext session",
@@ -225,7 +218,7 @@ for (const [name, Adapter] of [
             rumor(peer.pubkey, identity.pubkey, "plaintext history"),
             peer,
             identity.pubkey,
-            old,
+            identity.pubkey,
           ),
           "live",
         ),

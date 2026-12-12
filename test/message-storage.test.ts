@@ -233,7 +233,6 @@ test("state persistence failure does not let a duplicate reexecute a custom-stor
     dm: true,
     dmRelays: ["ws://state.invalid"],
     relays: ["ws://state.invalid"],
-    keySync: false,
     recovery: false,
   });
   let handled = 0;
@@ -304,7 +303,6 @@ for (const injected of [false, true]) {
         dm: true,
         dmRelays: ["ws://reopen.invalid"],
         relays: ["ws://reopen.invalid"],
-        keySync: false,
         recovery: false,
       });
     let client = await open(),

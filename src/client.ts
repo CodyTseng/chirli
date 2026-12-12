@@ -78,7 +78,6 @@ import {
   readWriteTags,
   type RelayRoles,
 } from "./relay-roles.js";
-import { KeySync, type KeySyncOptions } from "./key-sync.js";
 import {
   MessagingMetadata,
   type MetadataCacheOptions,
@@ -101,12 +100,7 @@ import { discoverCommandCatalog } from "./command-discovery.js";
 import { CommandCatalog, type CommandSyncResult } from "./commands.js";
 import type { MessageState } from "./storage.js";
 import type { MessageStorage } from "./message-storage.js";
-import { EncryptionKeys, type KeyRotationOptions } from "./keys.js";
-
-export interface StartOptions {
-  /** Confirm the previously advertised public key for a one-time mode migration. */
-  replaceEncryptionKey?: string;
-}
+import { IdentityDeclaration } from "./keys.js";
 
 export function rejectRemovedIntakeOptions(options: object): void {
   if (
@@ -165,13 +159,13 @@ export function copySubscription(entry: EventSubscription): EventSubscription {
 }
 
 export interface CommonClientOptions {
+  mode?: ProtocolMode;
   subscriptions?: readonly EventSubscription[];
   /** Reconcile Bot-owned command definitions on write relays. Defaults to true for Bot. */
   announceCommands?: boolean;
   profile?: ProfileOptions;
   publicInbox?: PublicInboxOptions;
   metadataCache?: false | MetadataCacheOptions;
-  keySync?: false | KeySyncOptions;
   reconnect?: false | ReconnectOptions;
   recovery?: false | RecoveryOptions;
   relays?: string[];
@@ -203,16 +197,6 @@ type ClientConfiguration = CommonClientOptions &
         transport?: undefined;
         transportOptions?: WebSocketTransportOptions;
       }
-  ) &
-  (
-    | {
-        mode?: ProtocolMode;
-        keyRotation?: false;
-      }
-    | {
-        mode: "nip4e";
-        keyRotation: KeyRotationOptions;
-      }
   );
 
 /** Account credentials are supplied only through signer capabilities. */
@@ -226,7 +210,6 @@ type AdmitMessage = () => void;
 export type MessageHandler = (
   message: Message,
   admit: AdmitMessage,
-  anchor: DecodedEnvelope,
 ) => void | Promise<void>;
 
 export type ErrorHandler = (
@@ -256,7 +239,6 @@ export class Client {
   private readonly blossomDownloadOrigins: ReadonlySet<string>;
   private announcements: Announcements;
   private metadata: MessagingMetadata;
-  private keySync?: KeySync;
   private commandDefinitions = new Map<
     string,
     {
@@ -279,8 +261,7 @@ export class Client {
   private readonly account: Identity;
 
   readonly mode: ProtocolMode;
-  private keys: EncryptionKeys;
-  private rotationTimer?: ReturnType<typeof setTimeout>;
+  private keys: IdentityDeclaration;
   private protocol: MessagingProtocol;
   private transport: Transport;
   private ownsTransport: boolean;
@@ -318,9 +299,7 @@ export class Client {
     if ("storage" in options) {
       throw new TypeError("Use messageStorage for custom message history");
     }
-    const identity = await identityFromSigner(signer, {
-      mode: options.mode ?? "nip17",
-    });
+    const identity = await identityFromSigner(signer);
     return new Client({ ...configuration, identity });
   }
 
@@ -387,12 +366,7 @@ export class Client {
     if (!hexKey(identity.pubkey) || !options.relays.length) {
       throw new Error("Identity and at least one relay required");
     }
-    this.account = {
-      ...identity,
-      oldEncryptionKeys: identity.oldEncryptionKeys?.map(
-        (key) => new Uint8Array(key),
-      ),
-    };
+    this.account = { ...identity };
     this.mode = options.mode ?? "nip17";
     const scope = protocolScope(this.mode, this.account);
     if (options.transport && options.transportOptions) {
@@ -447,47 +421,13 @@ export class Client {
         options.metadataCache,
         roles.readRelays,
       );
-      this.keys = new EncryptionKeys(
+      this.keys = new IdentityDeclaration(
         this.account,
-        this.mode,
         this.coreStore,
         this.transport,
-        this.metadataLookupRelays,
-        options.keyRotation,
         [options.writeRelays, options.dmRelays],
         this.metadata,
       );
-      if (options.keySync !== false) {
-        const keySync = new KeySync(
-          this.account,
-          this.coreStore,
-          this.transport,
-          this.metadataLookupRelays,
-          (key) => this.keys.exportEncryptionKey(key),
-          () =>
-            this.coreStore
-              .declaration(this.account.pubkey)
-              ?.tags.find((tag) => tag[0] === "n")?.[1],
-          options.keySync,
-        );
-        this.keySync = keySync;
-        this.keys.setSynchronizer((key) => keySync.request(key));
-        this.keys.onImported = () => {
-          if (this.running)
-            this.subscriptions.recoverDirectMessages((error) =>
-              this.report(error),
-            );
-        };
-        this.metadata.onOwnEvent = async (event) => {
-          if (event.kind === 4454) {
-            await keySync.handle(event);
-            return;
-          }
-          if (this.running) {
-            await this.keys.prepare();
-          }
-        };
-      }
       this.protocol = createMessagingProtocol(
         this.mode,
         this.account,
@@ -687,16 +627,14 @@ export class Client {
     }
   }
 
-  start(publishMetadata = false, replaceEncryptionKey?: string): Promise<void> {
+  start(publishMetadata = false): Promise<void> {
     try {
       this.assertOpen();
     } catch (error) {
       return Promise.reject(error);
     }
     if (this.stopping) {
-      return this.stopping.then(() =>
-        this.start(publishMetadata, replaceEncryptionKey),
-      );
+      return this.stopping.then(() => this.start(publishMetadata));
     }
     if (this.starting) {
       return this.starting;
@@ -706,11 +644,7 @@ export class Client {
     }
     this.running = true;
     const generation = ++this.generation;
-    const task = this.startUp(
-      generation,
-      publishMetadata,
-      replaceEncryptionKey,
-    ).finally(() => {
+    const task = this.startUp(generation, publishMetadata).finally(() => {
       if (this.starting === task) {
         this.starting = undefined;
       }
@@ -719,11 +653,7 @@ export class Client {
     return task;
   }
 
-  private async startUp(
-    generation: number,
-    publishMetadata: boolean,
-    replaceEncryptionKey?: string,
-  ) {
+  private async startUp(generation: number, publishMetadata: boolean) {
     const current = () =>
       this.running && this.generation === generation && !this.closing;
     try {
@@ -733,13 +663,12 @@ export class Client {
       if (publishMetadata || Object.values(this.inheritedLists).some(Boolean))
         await this.refreshAccountLists(true, current);
       if (!current()) return;
-      this.keySync?.start();
       await this.metadata.start();
       if (!current()) {
         return;
       }
       // Complete publication before starting business subscriptions.
-      if (publishMetadata) await this.keys.announce(replaceEncryptionKey);
+      if (publishMetadata) await this.keys.announce();
       else await this.protocol.prepare();
       if (!current()) return;
 
@@ -753,6 +682,7 @@ export class Client {
       }
       if (!current()) return;
 
+      this.keys.assertCurrent();
       this.dmActivatedAt = this.coreStore.ensureDmActivation(
         this.pubkey,
         Date.now(),
@@ -760,14 +690,8 @@ export class Client {
       this.openSubscriptions(this.dmActivatedAt);
       await this.subscriptions.ready();
       await this.intake;
-      if (current()) {
-        await this.flushOutbox();
-        if (!current()) {
-          return;
-        }
-        await this.keys.rotateIfDue();
-        this.scheduleRotation();
-      }
+      if (current()) await this.flushOutbox();
+      if (current()) this.keys.assertCurrent();
     } catch (error) {
       // External stop waits for startup; startup failure must not wait on that same stop.
       if (this.generation === generation) {
@@ -944,6 +868,9 @@ export class Client {
       source,
       direction: own ? "outgoing" : "incoming",
       rumor: r,
+      ...(!own && decoded.seal.tags.some(([name]) => name === "n")
+        ? { sealKey: decoded.encryptionPubkey }
+        : {}),
       ...(replyTo === undefined ? {} : { replyTo }),
       ...(metadata?.relay
         ? {
@@ -986,12 +913,12 @@ export class Client {
               ([, managesAdmission]) => managesAdmission,
             );
             for (const [handler] of managed)
-              await handler(structuredClone(message), admit, decoded);
+              await handler(structuredClone(message), admit);
             if (!managed.length) admit();
             if (admitted) {
               for (const [handler, managesAdmission] of handlers) {
                 if (!managesAdmission)
-                  await handler(structuredClone(message), admit, decoded);
+                  await handler(structuredClone(message), admit);
               }
             }
           });
@@ -1092,9 +1019,6 @@ export class Client {
     this.running = false;
     this.dmActivatedAt = undefined;
     this.generation++;
-    this.keySync?.stop();
-    clearTimeout(this.rotationTimer);
-    this.rotationTimer = undefined;
     this.subscriptions.close();
     // Cancel an initial metadata read before waiting for startup to finish.
     const metadata = this.metadata.stop();
@@ -1115,7 +1039,6 @@ export class Client {
     await this.synchronizing?.catch(() => {});
     await this.commands.idle();
     await metadata;
-    await this.keySync?.idle();
   }
 
   private stopInternal(): Promise<void> {
@@ -1285,7 +1208,8 @@ export class Client {
   ): Promise<SendResult> {
     this.assertOpen();
     const target = this.authenticatedInput(event);
-    if ("rumor" in target) return this.send(target.conversation, text, options);
+    if ("rumor" in target)
+      return this.send(target.conversation, text, options, target);
     if (options && Object.keys(options).length)
       throw new TypeError("DM send options are not valid for public replies");
     return this.replyPublic(target, text);
@@ -1299,10 +1223,15 @@ export class Client {
     this.assertOpen();
     const target = this.authenticatedInput(event);
     if ("rumor" in target) {
-      return this.sendFile(target.conversation, data, {
-        ...options,
-        replyTo: target.id,
-      });
+      return this.sendFile(
+        target.conversation,
+        data,
+        {
+          ...options,
+          replyTo: target.id,
+        },
+        target,
+      );
     }
     return this.replyPublicFile(target, data, options);
   }
@@ -1529,11 +1458,11 @@ export class Client {
     return task;
   }
 
-  announce(options: StartOptions = {}): Promise<void> {
+  announce(): Promise<void> {
     this.assertOpen();
-    if (this.starting) return this.starting.then(() => this.announce(options));
+    if (this.starting) return this.starting.then(() => this.announce());
     if (this.announcing) {
-      return this.announcing.then(() => this.announce(options));
+      return this.announcing.then(() => this.announce());
     }
     const task = (async () => {
       this.coreStore.recoverMessages();
@@ -1541,9 +1470,8 @@ export class Client {
       const active = () => this.generation === generation && !this.closing;
       await this.refreshAccountLists(!this.running, active);
       if (!active()) return;
-      this.keySync?.start();
       await this.metadata.start();
-      await this.keys.announce(options.replaceEncryptionKey);
+      await this.keys.announce();
       if (this.managesCommandCatalog) await this.syncCommands();
       if (!active()) return;
       await this.publishProfile(active);
@@ -1638,7 +1566,7 @@ export class Client {
   /** Retry exact persisted public metadata; it does not register/execute discovered commands. */
   async flushAnnouncements() {
     this.assertOpen();
-    const pendingKey = !!this.keys.status().pending;
+    const pendingKey = this.keys.hasPending();
     if (pendingKey) {
       await this.keys.prepare();
     }
@@ -1653,36 +1581,6 @@ export class Client {
     if (pendingKey) await this.publishMetadata();
     else if (this.announcements.hasPending())
       await this.announcements.retry(this.deferredAccountKinds);
-  }
-
-  encryptionKeys() {
-    this.assertOpen();
-    return this.keys.status();
-  }
-
-  async rotateEncryptionKey() {
-    this.assertOpen();
-    await this.keys.rotate();
-    this.scheduleRotation();
-    return this.keys.status();
-  }
-
-  private scheduleRotation() {
-    clearTimeout(this.rotationTimer);
-    if (!this.running) {
-      return;
-    }
-    const delay = this.keys.nextDelay();
-    if (delay === undefined) {
-      return;
-    }
-    this.rotationTimer = setTimeout(() => {
-      void this.keys
-        .rotateIfDue()
-        .catch((error) => this.report(error))
-        .finally(() => this.scheduleRotation());
-    }, delay);
-    this.rotationTimer.unref();
   }
 
   async refreshPeer(peer: string): Promise<{
@@ -1809,7 +1707,7 @@ export class Client {
     peer: string,
     text: string,
     { replyTo }: SendOptions = {},
-    input?: DecodedEnvelope,
+    input?: Message,
   ): Promise<SendResult> {
     this.assertOpen();
     if (typeof text !== "string" || !text.length) {
@@ -1851,7 +1749,7 @@ export class Client {
     peer: string,
     data: Uint8Array,
     options: SendFileOptions = {},
-    input?: DecodedEnvelope,
+    input?: Message,
   ): Promise<SendResult> {
     this.assertOpen();
     if (!this.blossomServers.length)
@@ -1908,11 +1806,7 @@ export class Client {
   }
 
   /** The Bot may use a verified incoming anchor before admitting it to history. */
-  async reactToMessage(
-    target: Message,
-    reaction = "+",
-    input?: DecodedEnvelope,
-  ): Promise<SendResult> {
+  async reactToMessage(target: Message, reaction = "+"): Promise<SendResult> {
     this.assertOpen();
     if (typeof reaction !== "string" || !reaction.trim()) {
       throw new TypeError("Nonempty reaction required");
@@ -1923,14 +1817,14 @@ export class Client {
       target.id,
       reaction,
     );
-    return this.publishPrivate(target.conversation, r, undefined, input);
+    return this.publishPrivate(target.conversation, r, undefined, target);
   }
 
   private async publishPrivate(
     peer: string,
     r: Rumor,
     message?: Message,
-    input?: DecodedEnvelope,
+    input?: Message,
   ): Promise<SendResult> {
     const recipients = await this.protocol.recipients(
       peer,
@@ -1939,10 +1833,6 @@ export class Client {
       this.metadataLookupRelays,
       input,
     );
-    const sendingIdentity = {
-      ...this.account,
-      oldEncryptionKeys: this.account.oldEncryptionKeys?.slice(),
-    };
     const events: {
       event: Event;
       relays: string[];
@@ -1951,7 +1841,7 @@ export class Client {
       events.push({
         event: await wrap(
           r,
-          sendingIdentity,
+          this.account,
           recipient.pubkey,
           recipient.encryptionPubkey,
           recipient.envelope ?? this.protocol.envelope,

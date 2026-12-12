@@ -12,12 +12,6 @@
 # CHIRLI_ALLOWLIST=identity-public-key-hex,another-identity-public-key-hex
 # CHIRLI_ALLOWLIST=
 
-# Optional separate keys / rotation (migrate an existing account explicitly first):
-# CHIRLI_MODE=nip4e
-# CHIRLI_ROTATION_DAYS=30
-# CHIRLI_LEGACY_KEYS=5
-# CHIRLI_LEGACY_MAX_DAYS=90
-
 # Bunker alternative: do not set CHIRLI_NSEC at the same time.
 # CHIRLI_BUNKER=bunker://your-signer-connection
 # CHIRLI_BUNKER_CLIENT_KEY=required-64-hex-nip46-client-private-key
@@ -33,7 +27,3 @@
 # Temporary latency diagnosis; no message text, authors, event IDs or credentials:
 # CHIRLI_TIMING=1
 # CHIRLI_RELAY_TIMEOUT_MS=5000
-
-# Same-identity encrypted separated-key transfer (automatic by default):
-# CHIRLI_KEY_SYNC=0
-# CHIRLI_KEY_SYNC_TIMEOUT_MS=30000

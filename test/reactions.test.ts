@@ -3,11 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { getEventHash, nip44, verifyEvent, type Event } from "nostr-tools";
 import { Bot, generateSecretKey, nsecSigner } from "../src/index.js";
-import {
-  localIdentity,
-  localNip17Identity,
-  type Rumor,
-} from "../src/protocol.js";
+import { localNip17Identity, type Rumor } from "../src/protocol.js";
 import { MemoryRelay } from "../examples/_support.js";
 import { Client } from "./client.js";
 
@@ -16,7 +12,7 @@ for (const mode of ["nip17", "nip4e"] as const) {
     const network = new MemoryRelay();
     const relays = ["wss://reactions.invalid"];
     const signer = nsecSigner(generateSecretKey());
-    const identity = mode === "nip17" ? localNip17Identity() : localIdentity();
+    const identity = localNip17Identity();
     const peerWire = network.transport(),
       botWire = network.transport();
     const peer = new Client({

@@ -8,14 +8,14 @@ npm run build
 npm run bot:commands
 ```
 
-`npm run example` starts the same commands bot. On first launch it generates a new identity and saves `.chirli/bot.sqlite.identity.json` with mode 0600. Later launches reuse it. After account metadata publication, command synchronization and inbox startup succeed, a single ready banner shows the public npub, hex pubkey and `nostr:npub…` URI as plain text. Startup failure or cancellation does not print a ready banner or public identity. Private keys are never printed. Message that npub from another PsstPsst/NIP-17 account with `/ping`; the bot replies `pong` once ready. A usable sender 10050 is preferred; if missing, the bot falls back to its own DM relays. Verified incoming seal evidence supplies the encryption key even without 10044.
+`npm run example` starts the same commands bot. On first launch it generates a new identity and saves `.chirli/bot.sqlite.identity.json` with mode 0600. Later launches reuse it. After account metadata publication, command synchronization and inbox startup succeed, a single ready banner shows the public npub, hex pubkey and `nostr:npub…` URI as plain text. Startup failure or cancellation does not print a ready banner or public identity. Private keys are never printed. Message that npub from another PsstPsst/NIP-17 account with `/ping`; the bot replies `pong` once ready. A usable sender 10050 is preferred; if missing, the bot falls back to its own DM relays. Replies use the verified seal's n key or the sender's identity key when n is absent. They skip the sender's 10044 lookup.
 
 ## Zero-configuration defaults
 
 | Missing setting | Behavior |
 | --- | --- |
 | CHIRLI_NSEC and CHIRLI_BUNKER | Generate/reuse the private identity file next to the database |
-| CHIRLI_STORAGE_KEY | Plaintext local messages, sessions and split-key custody; no at-rest encryption |
+| CHIRLI_STORAGE_KEY | Plaintext local messages and sessions |
 | CHIRLI_RELAYS | Use role-specific defaults for each unset relay list |
 | CHIRLI_DATABASE | .chirli/bot.sqlite |
 | CHIRLI_MODE | Identity-key nip17; both receive protocols accepted |
@@ -31,7 +31,7 @@ wss://relay.ditto.pub/
 
 These are configuration defaults, not guarantees about operators or availability. Starting a live bot uses these public relays unless you override them. Automated tests use local relays instead. At least one replica must be healthy; partial discovery/ACK/readiness limits are documented in [RELAYS.md](../../docs/RELAYS.md).
 
-Plaintext **local storage** does not change DM encryption: wire messages still use NIP-44/seal/giftwrap encryption and verification. Without a storageKey, adapters/local files can read or alter stored message/session/keyring values. Treat the database, identity file and backups as private. New directories use 0700 and files 0600; this is not a hardware vault.
+Plaintext **local storage** does not change DM encryption: wire messages still use NIP-44/seal/giftwrap encryption and verification. Without a storageKey, adapters/local files can read or alter stored message and session values. Treat the database, identity file and backups as private. New directories use 0700 and files 0600; this is not a hardware vault.
 
 ## Choose a bot
 
@@ -81,21 +81,13 @@ Initializer generates a new nsec and storageKey into `.env.chirli` (0600), so th
 node --env-file=/absolute/path/to/.env.my-bot dist/examples/live/commands.js
 ```
 
-## Bunker and separate keys
+## Bunker and messaging identity
 
 Set `CHIRLI_BUNKER` and `CHIRLI_BUNKER_CLIENT_KEY`, and remove `CHIRLI_NSEC` to use your remote signer. `CHIRLI_BUNKER_CLIENT_KEY` must contain a dedicated 32-byte NIP-46 client private key in hex. Generate and save it before pairing. To reconnect after a restart, keep the same client key and remove any consumed one-time `secret` parameter from the bunker URI.
 
 The signer must retain the client's authorization for identity signing and NIP-44 operations. An earlier run that already exited with an unsaved client key needs a fresh pairing URI. Handle approval in the signer or configure permissions ahead of time. A signer response that requires opening an authorization URL fails.
 
-For separate local encryption keys/rotation on a new account:
-
-```dotenv
-CHIRLI_MODE=nip4e
-CHIRLI_ROTATION_DAYS=30
-CHIRLI_LEGACY_KEYS=5
-```
-
-Optional CHIRLI_LEGACY_MAX_DAYS limits retirement age. Current/legacy split secrets persist with the selected storage mode. Existing key-policy changes require [explicit known-key migration](../../docs/KEYS.md); the runner never force-overwrites another declaration. Default nip17 never rotates the identity secret. Both modes receive both protocols.
+Both modes advertise and use the signer’s account key. Keep your existing `CHIRLI_MODE` to retain access to the same local history. See [messaging identity](../../docs/KEYS.md) for upgrades.
 
 ## Runtime and troubleshooting
 
@@ -141,15 +133,11 @@ Timings are off by default. The opt-in output includes each relay's metadata que
 [timing] handler durationMs=5400 outcome=ok
 ```
 
-Query kind 10044 is the own-key conflict check; 10050 is the bot's inbox lookup; 10044,10050 is peer key/inbox discovery. Initial announcements and peer refreshes also perform queries. Repeated query durations near the configured phase deadline (normally 5000 ms for connection or 25000 ms for EOSE) can identify a timeout; publication timings measure ACK, not recipient delivery. Handler timing starts after authenticated intake/storage and includes handler-owned reply/network work; it excludes sender-side delivery and per-conversation queue wait. Signer decrypt timings can reveal work before handler dispatch, including remote signer delays. These are overlapping measurements, not a set of durations to add together. No inbound/crypto validation is bypassed to collect them.
+Query kind 10044 is the own-key conflict check; 10050 is an inbox lookup. Proactive sends and explicit peer refreshes request 10044 and 10050 together. Initial announcements and peer refreshes also perform queries. Repeated query durations near the configured phase deadline (normally 5000 ms for connection or 25000 ms for EOSE) can identify a timeout; publication timings measure ACK, not recipient delivery. Handler timing starts after authenticated intake/storage and includes handler-owned reply/network work; it excludes sender-side delivery and per-conversation queue wait. Signer decrypt timings can reveal work before handler dispatch, including remote signer delays. These are overlapping measurements, not a set of durations to add together. No inbound/crypto validation is bypassed to collect them.
 
-Running clients now read own 10044/10050 from verified subscriptions and reuse an in-memory peer cache, so a warm reply makes no metadata queries. Cold/forced lookups still open WebSockets and wait for bounded replica results. A newer verified seal key takes priority over an older cached announcement. Missing peer 10050 uses own DM fallback. See [cache policy](../../docs/RELAYS.md#own-metadata-and-peer-cache).
+Running clients now read own 10044/10050 from verified subscriptions and reuse an in-memory peer cache, so a warm reply makes no metadata queries. Cold/forced lookups still open WebSockets and wait for bounded replica results. Replies always use the triggering seal, regardless of the cached announcement. Missing peer 10050 uses own DM fallback. See [cache policy](../../docs/RELAYS.md#own-metadata-and-peer-cache).
 
 Without an override, the live transport uses separate connection (5000 ms), EOSE (25000 ms), ACK (5000 ms) and AUTH (8000 ms) budgets. `CHIRLI_RELAY_TIMEOUT_MS` optionally overrides all four budgets together (range 100..120000). Connections and AUTH are shared per relay, with 30-second idle retention and heartbeat detection. A shorter deadline can discard a usable slow/authenticated relay and cause missing metadata or pending sends. Prefer diagnosing and correcting the configured relay sets first. Both read/write and DM URLs participate in metadata lookup; changing only DM does not remove a slow read/write URL. `CHIRLI_RELAYS` can set a common operator-chosen list. Do not delete identity/storage to troubleshoot latency.
-
-## Automatic same-identity key sync
-
-In CHIRLI_MODE=nip4e, a missing advertised separated key can be requested from another same-identity device. Chirli automatically answers authenticated recent same-identity requests for held separated keys; identity private keys are never exported. Set CHIRLI_KEY_SYNC=0 to disable requests/responses; CHIRLI_KEY_SYNC_TIMEOUT_MS defaults to 30000. Automatic authorization relies on the account signature, without a human pairing-code prompt. A PsstPsst peer device may still require approval in its UI. See [key-sync security and custody](../../docs/KEYS.md#automatic-same-identity-key-synchronization).
 
 ## Adapting the examples
 

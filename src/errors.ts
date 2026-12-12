@@ -12,13 +12,13 @@ export class SignerError extends Error {
   }
 }
 
-/** Compatibility never silently replaces a known unrelated account encryption declaration. */
+/** Reject malformed declarations and conflicting key changes observed between starts. */
 export class Nip4eCompatibilityError extends Error {
   constructor(
     readonly code: "NIP4E_KEY_CONFLICT" | "NIP4E_DECLARATION_INVALID",
   ) {
     super(
-      `Cannot use the configured encryption key: existing NIP-4E declaration conflicts or is invalid (${code}). Keep the declared key, use a separate identity, or explicitly migrate a locally held key with start({replaceEncryptionKey}).`,
+      `The account encryption declaration is invalid or no longer matches the identity public key (${code}).`,
     );
     this.name = "Nip4eCompatibilityError";
   }

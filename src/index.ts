@@ -14,7 +14,6 @@ export type {
   ErrorHandler,
   SendOptions,
   SendResult,
-  StartOptions,
 } from "./client.js";
 export {
   Bot,
@@ -93,10 +92,6 @@ export {
   type CommandDiscoveryResult,
   type DiscoverCommandsOptions,
 } from "./nipcd.js";
-export type {
-  KeyRotationOptions,
-  EncryptionKeyStatus,
-} from "./keys.js";
 export type { MessageState } from "./storage.js";
 export {
   sqliteMessageStorage,
@@ -115,7 +110,6 @@ export {
   DEFAULT_BLOSSOM_SERVERS,
 } from "./defaults.js";
 export type { MetadataCacheOptions } from "./messaging-metadata.js";
-export type { KeySyncOptions } from "./key-sync.js";
 
 export type { CommandSyncResult } from "./commands.js";
 export type { ProfileOptions } from "./account-profile.js";

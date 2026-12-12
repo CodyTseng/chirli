@@ -278,7 +278,7 @@ async function fixture(
   }
 }
 
-test("live config supplies defaults without credentials, distinguishes absent/empty allowlist and validates rotation", () => {
+test("live config supplies defaults without credentials, distinguishes absent/empty allowlist and accepts both modes", () => {
   const base = {
     CHIRLI_NSEC: "operator-provided",
     CHIRLI_STORAGE_KEY: "ab".repeat(32),
@@ -327,19 +327,7 @@ test("live config supplies defaults without credentials, distinguishes absent/em
     () => configuration({ ...base, CHIRLI_DATABASE: ":memory:" }),
     /persistent/,
   );
-  assert.throws(
-    () => configuration({ ...base, CHIRLI_ROTATION_DAYS: "30" }),
-    /nip4e/,
-  );
-  assert.equal(
-    configuration({
-      ...base,
-      CHIRLI_MODE: "nip4e",
-      CHIRLI_ROTATION_DAYS: "30",
-      CHIRLI_LEGACY_KEYS: "7",
-    }).rotation?.retainLegacyKeys,
-    7,
-  );
+  assert.equal(configuration({ ...base, CHIRLI_MODE: "nip4e" }).mode, "nip4e");
 });
 
 test("setup never overwrites an existing identity; packaged live help needs no configuration or relay", async () => {

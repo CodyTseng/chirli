@@ -6,10 +6,14 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  Bot,
+  getPublicKey,
+  nsecSigner,
   generateSecretKey,
   sqliteMessageStorage,
   type Transport,
 } from "../src/index.js";
+import { Store } from "../src/store.js";
 import { SQLiteStorage } from "../src/storage-sqlite.js";
 import { JsonMessageStorage } from "../examples/_json-storage.js";
 import { JsonStorage } from "./json-storage.js";
@@ -27,7 +31,7 @@ for (const [name, Adapter] of [
       cleanup: () => rm(dir, { recursive: true, force: true }),
     };
   });
-  test(`${name}: message storage ownership and internal rotation recovery after uncertain ACK`, async () => {
+  test(`${name}: message storage ownership and identity announcement recovery after uncertain ACK`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "chirli-adapter-"));
     const path = join(dir, "core.sqlite"),
       relay = new MemoryRelay(),
@@ -38,12 +42,15 @@ for (const [name, Adapter] of [
       name === "SQLite"
         ? sqliteMessageStorage(join(dir, "messages.sqlite"))
         : new JsonMessageStorage(join(dir, "messages.json"));
-    let failing = false;
+    const attempts: string[] = [];
     const transport: Transport = {
       ...wire,
       publish: async (relays, event) => {
         await wire.publish(relays, event);
-        if (failing && event.kind === 10044) throw new Error("ACK lost");
+        if (event.kind === 10044) {
+          attempts.push(event.id);
+          if (attempts.length === 1) throw new Error("ACK lost");
+        }
       },
     };
     const open = (transport: Transport) =>
@@ -58,44 +65,20 @@ for (const [name, Adapter] of [
       });
     let client = open(transport);
     try {
-      await client.announce();
-      const old = client.encryptionKeys().currentPublicKey;
       const adapter = Reflect.get(client.store, "adapter") as SQLiteStorage;
-      const persist = adapter.setKeyring.bind(adapter);
-      let diskFailure = true;
-      adapter.setKeyring = (...args) => {
-        if (diskFailure) throw new Error("adapter disk failure");
-        persist(...args);
-      };
-      await assert.rejects(
-        client.rotateEncryptionKey(),
-        /adapter disk failure/,
-      );
-      assert.equal(client.encryptionKeys().currentPublicKey, old);
-      assert.equal(client.encryptionKeys().pending, undefined);
-      diskFailure = false;
-      failing = true;
-      await assert.rejects(client.rotateEncryptionKey(), /ACK lost/);
-      const pending = client.encryptionKeys().pending;
-      assert.ok(pending);
+      await assert.rejects(client.announce(), /ACK lost/);
+      assert.equal(adapter.getKeyring(identity.pubkey), undefined);
       await client.close();
       assert.throws(
         () => adapter.getKeyring(identity.pubkey),
         /closed|not open/i,
       );
       assert.doesNotThrow(() => messageStorage.query(identity.pubkey));
-      failing = false;
-      client = open(relay.transport());
+      client = open(transport);
       await client.start();
-      assert.equal(client.encryptionKeys().currentPublicKey, pending.publicKey);
-      assert.equal(client.encryptionKeys().pending, undefined);
-      assert.equal(client.encryptionKeys().legacy[0].publicKey, old);
-      const encryptionKey: unknown = Reflect.get(
-        client,
-        "account",
-      ).encryptionKey;
-      assert.ok(encryptionKey instanceof Uint8Array);
-      const secret = Buffer.from(encryptionKey);
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[0], attempts[1]);
+      const secret = Buffer.from(identity.encryptionKey);
       await client.close();
       const file = await readFile(path);
       assert.ok(!file.includes(secret));
@@ -141,5 +124,85 @@ test("custom adapter refuses corrupt/future schemas without replacing the stored
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("upgrading a split-key database ignores pending rotation and preserves the old keyring", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "chirli-upgrade-"));
+  const path = join(dir, "core.sqlite");
+  const signer = nsecSigner(generateSecretKey());
+  const pubkey = await signer.getPublicKey();
+  const storageKey = generateSecretKey();
+  const active = generateSecretKey(),
+    candidate = generateSecretKey();
+  const declaration = (key: Uint8Array, created_at: number) =>
+    signer.signEvent({
+      kind: 10044,
+      created_at,
+      tags: [["n", getPublicKey(key)]],
+      content: "",
+    });
+  const legacy = {
+    version: 1,
+    active: { secret: Buffer.from(active).toString("hex"), since: 1 },
+    legacy: [],
+    pending: {
+      event: await declaration(candidate, 11),
+      secret: Buffer.from(candidate).toString("hex"),
+      previous: getPublicKey(active),
+    },
+  };
+  const wire = new MemoryRelay().transport();
+  const relays = ["ws://memory.invalid"];
+  try {
+    const readKeyring = () => {
+      const db = new SQLiteStorage(path);
+      try {
+        return db.getKeyring(pubkey);
+      } finally {
+        db.close();
+      }
+    };
+    const original = new Store(path, storageKey, pubkey);
+    try {
+      original.saveKeyring(pubkey, legacy);
+      original.rememberDeclaration(await declaration(active, 10));
+    } finally {
+      original.close();
+    }
+    const before = readKeyring();
+    assert.ok(before);
+    const bot = new Bot({
+      mode: "nip4e",
+      database: path,
+      storageKey,
+      signer,
+      relays,
+      transport: wire,
+    });
+    try {
+      await bot.start();
+      const events = await wire.query(relays, {
+        kinds: [10044],
+        authors: [pubkey],
+      });
+      assert.deepEqual(
+        events.map((event) => event.tags),
+        [[["n", pubkey]]],
+      );
+    } finally {
+      await bot.close();
+    }
+    assert.deepEqual(readKeyring(), before);
+    const reopened = new Store(path, storageKey, pubkey);
+    try {
+      assert.deepEqual(reopened.declaration(pubkey)?.tags, [["n", pubkey]]);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    wire.close();
+    await signer.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

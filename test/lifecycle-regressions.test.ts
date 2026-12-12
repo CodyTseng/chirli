@@ -8,11 +8,7 @@ import {
   rumor,
   wrap,
   standardEnvelope,
-  generateSecretKey,
-  getPublicKey,
 } from "../src/protocol.js";
-import { Store } from "../src/store.js";
-import { KeySync } from "../src/key-sync.js";
 import type { Transport } from "../src/relay.js";
 const url = "ws://local.invalid";
 const settle = async () => {
@@ -43,7 +39,6 @@ const options = (wire: Transport) => ({
     { relays: [url], filters: [{ kinds: [1, 1111] }, { kinds: [1111] }] },
   ],
   database: ":memory:",
-  keySync: false as const,
   recovery: false as const,
   reconnect: false as const,
 });
@@ -319,78 +314,6 @@ test("a caller arriving during a failed flush still sends its newly committed me
   }
 });
 
-for (const stage of ["sign", "publish"] as const)
-  for (const action of ["stop", "timeout"] as const) {
-    test(`key sync ${action} cancels a pending ${stage} without waiting for its late completion`, {
-      timeout: 2000,
-    }, async (ctx) => {
-      ctx.mock.timers.enable({ apis: ["setTimeout"] });
-      const owner = localNip17Identity(),
-        store = new Store(":memory:", undefined, "cancel-review"),
-        gate = deferred(),
-        entered = deferred();
-      let publications = 0,
-        closed = 0;
-      const identity = {
-        ...owner,
-        sign: async (template: Parameters<typeof owner.sign>[0]) => {
-          if (stage === "sign") {
-            entered.resolve();
-            await gate.promise;
-          }
-          return owner.sign(template);
-        },
-      };
-      const expected = getPublicKey(generateSecretKey());
-      const wire = transport({
-        subscribe: () => ({
-          ready: Promise.resolve(),
-          close() {
-            closed++;
-          },
-        }),
-        publish: async () => {
-          publications++;
-          if (stage === "publish") {
-            entered.resolve();
-            await gate.promise;
-          }
-        },
-      });
-      const sync = new KeySync(
-        identity,
-        store,
-        wire,
-        [url],
-        () => undefined,
-        () => expected,
-        { timeoutMs: 100 },
-      );
-      try {
-        const request = sync.request(expected),
-          rejected = assert.rejects(
-            request,
-            action === "stop" ? /stopped/ : /timed out/,
-          );
-        await entered.promise;
-        if (action === "stop") sync.stop();
-        else ctx.mock.timers.tick(100);
-        await rejected;
-        await sync.idle();
-        assert.equal(closed, 1);
-        if (action === "stop") sync.start(); // Restart must not revive canceled work.
-        gate.resolve();
-        await settle();
-        assert.equal(publications, stage === "sign" ? 0 : 1);
-      } finally {
-        gate.resolve();
-        sync.stop();
-        await sync.idle();
-        store.close();
-      }
-    });
-  }
-
 test("a stopped Bot rejects DM, public, and own-copy input without consuming their IDs", async () => {
   const owner = localNip17Identity(),
     peer = localNip17Identity();
@@ -540,7 +463,7 @@ test("stale transport callbacks cannot update metadata or deliver DM before or a
   const wire = transport({
     subscribe: (_relays, filter, receive) => {
       if (filter.kinds?.includes(1059)) callbacks[generation].dm = receive;
-      if (filter.kinds?.includes(10044) && filter.kinds.includes(4454))
+      if (filter.kinds?.includes(10044) && filter.kinds.includes(10050))
         callbacks[generation].metadata = receive;
       return { ready: Promise.resolve(), close() {} };
     },

@@ -10,7 +10,7 @@ import {
 } from "./public-thread.js";
 import type { PublicInput } from "./public-inbox.js";
 import type { Event } from "nostr-tools";
-import type { DecodedEnvelope, Rumor } from "./protocol.js";
+import type { Rumor } from "./protocol.js";
 import { messageSession, type Session, type SessionStore } from "./session.js";
 import type { Client, CommandRegistration, SendOptions } from "./client.js";
 import type { Message } from "./store.js";
@@ -135,8 +135,7 @@ export class BotHandlers<S = Record<string, unknown>> {
       );
     }
     this.detach = client.handle(
-      (message, admit, evidence) =>
-        this.dispatchMessage(client, message, admit, evidence),
+      (message, admit) => this.dispatchMessage(client, message, admit),
       true,
     );
     this.detachPublic = client.handlePublic((input) =>
@@ -351,7 +350,6 @@ export class BotHandlers<S = Record<string, unknown>> {
     client: Client,
     message: Message,
     admit: () => void,
-    evidence: DecodedEnvelope,
   ) {
     if (this.disposed) {
       return;
@@ -368,15 +366,15 @@ export class BotHandlers<S = Record<string, unknown>> {
       sender: message.sender,
       conversation: message.conversation,
       reply: (text, options) =>
-        client.send(anchor.conversation, text, options, evidence),
+        client.send(anchor.conversation, text, options, anchor),
       replyFile: (data, options) =>
         client.sendFile(
           anchor.conversation,
           data,
           { ...options, replyTo: anchor.id },
-          evidence,
+          anchor,
         ),
-      react: (reaction) => client.reactToMessage(anchor, reaction, evidence),
+      react: (reaction) => client.reactToMessage(anchor, reaction),
     };
     return this.dispatch(
       client,

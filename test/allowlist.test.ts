@@ -25,7 +25,6 @@ import {
 } from "../src/index.js";
 import { BotHandlers as Bot } from "../src/bot-handlers.js";
 import {
-  compatibilityEnvelope,
   rumor,
   splitEnvelope,
   standardEnvelope,
@@ -114,10 +113,7 @@ for (const mode of ["nip17", "nip4e"] as const)
         },
       );
       const policy = protocol === "standard" ? standardEnvelope : splitEnvelope;
-      const recipient =
-        protocol === "standard"
-          ? identity.pubkey
-          : client.encryptionKeys().currentPublicKey;
+      const recipient = identity.pubkey;
       try {
         await bot.start();
         for (const source of ["history", "live"] as const) {
@@ -624,10 +620,7 @@ test("bunker-backed intake applies the identity allowlist after async decryption
       try {
         await client.start();
         for (const policy of [standardEnvelope, splitEnvelope]) {
-          const key =
-            policy === standardEnvelope
-              ? identity.pubkey
-              : client.encryptionKeys().currentPublicKey;
+          const key = identity.pubkey;
           assert.equal(
             await client.receive(
               await wrap(
@@ -670,93 +663,83 @@ test("bunker-backed intake applies the identity allowlist after async decryption
   }
 });
 
-for (const useNewer of [false, true]) {
-  test(`pre-next middleware reply uses ${useNewer ? "newer signed metadata" : "ephemeral seal key"} without admitting the input`, async (t) => {
-    let now = Date.now();
-    t.mock.method(Date, "now", () => now);
-    const secret = generateSecretKey(),
-      incoming = localIdentity(secret),
-      rotated = localIdentity(secret),
-      receiver = localNip17Identity();
-    const r = rumor(
-      incoming.pubkey,
-      receiver.pubkey,
-      "do not store this payload",
-      now,
-    );
-    const declaration = await incoming.sign({
-      kind: 10044,
-      created_at: r.created_at + 1,
-      content: "",
-      tags: [["n", getPublicKey(rotated.encryptionKey)]],
-    });
-    const wire: Event[] = [];
-    const transport: Transport = {
-      ...silent,
-      query: async (_relays, filter) =>
-        useNewer && matchFilter(filter, declaration) ? [declaration] : [],
-      publish: async (_relays, event) => {
-        wire.push(event);
-      },
-    };
-    const client = new Client({
-        ...config(receiver),
-        mode: "nip17",
-        transport,
-      }),
-      bot = new Bot(client);
-    bot.use(async (ctx) => {
-      assert.deepEqual(client.history(ctx.sender).messages, []);
-      await ctx.reply("middleware reply");
-    });
-    bot.handle(() => assert.fail("middleware stopped before routing"));
-    try {
-      await bot.start();
-      now += 1000;
-      const event = await wrap(
-        r,
-        incoming,
-        receiver.pubkey,
-        receiver.pubkey,
-        splitEnvelope,
-      );
-      assert.equal(await client.receive(event, "live"), true);
-      await client.idle();
-      const replies = wire.filter(
-        (event) =>
-          event.kind === 1059 &&
-          event.tags.some(
-            (tag) => tag[0] === "p" && tag[1] === incoming.pubkey,
-          ),
-      );
-      assert.equal(replies.length, 1);
-      assert.equal(
-        unwrap(replies[0], useNewer ? rotated : incoming, compatibilityEnvelope)
-          ?.rumor.content,
-        "middleware reply",
-      );
-      assert.equal(
-        unwrap(
-          replies[0],
-          useNewer ? incoming : rotated,
-          compatibilityEnvelope,
-        ),
-        undefined,
-      );
-      assert.deepEqual(
-        client
-          .history(incoming.pubkey)
-          .messages.map((message) => [message.direction, message.text]),
-        [["outgoing", "middleware reply"]],
-      );
-      assert.equal(
-        client.store.evidence(incoming.pubkey)?.key,
-        useNewer ? getPublicKey(rotated.encryptionKey) : undefined,
-      );
-      assert.equal(await client.receive(event, "history"), false);
-    } finally {
-      bot.dispose();
-      await client.close();
-    }
+test("pre-next middleware uses only the incoming seal key without admitting the input", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const secret = generateSecretKey(),
+    incoming = localIdentity(secret),
+    rotated = localIdentity(secret),
+    receiver = localNip17Identity();
+  const r = rumor(
+    incoming.pubkey,
+    receiver.pubkey,
+    "do not store this payload",
+    now,
+  );
+  const declaration = await incoming.sign({
+    kind: 10044,
+    created_at: r.created_at + 1,
+    content: "",
+    tags: [["n", getPublicKey(rotated.encryptionKey)]],
   });
-}
+  const wire: Event[] = [];
+  let keyQueries = 0;
+  const transport: Transport = {
+    ...silent,
+    query: async (_relays, filter) => {
+      if (!matchFilter(filter, declaration)) return [];
+      keyQueries++;
+      return [declaration];
+    },
+    publish: async (_relays, event) => {
+      wire.push(event);
+    },
+  };
+  const client = new Client({
+      ...config(receiver),
+      mode: "nip17",
+      transport,
+    }),
+    bot = new Bot(client);
+  bot.use(async (ctx) => {
+    assert.deepEqual(client.history(ctx.sender).messages, []);
+    await ctx.reply("middleware reply");
+  });
+  bot.handle(() => assert.fail("middleware stopped before routing"));
+  try {
+    await bot.start();
+    now += 1000;
+    const event = await wrap(
+      r,
+      incoming,
+      receiver.pubkey,
+      receiver.pubkey,
+      splitEnvelope,
+    );
+    assert.equal(await client.receive(event, "live"), true);
+    await client.idle();
+    const replies = wire.filter(
+      (event) =>
+        event.kind === 1059 &&
+        event.tags.some((tag) => tag[0] === "p" && tag[1] === incoming.pubkey),
+    );
+    assert.equal(replies.length, 1);
+    assert.equal(
+      unwrap(replies[0], incoming, splitEnvelope)?.rumor.content,
+      "middleware reply",
+    );
+    assert.equal(unwrap(replies[0], rotated), undefined);
+    assert.deepEqual(
+      client
+        .history(incoming.pubkey)
+        .messages.map((message) => [message.direction, message.text]),
+      [["outgoing", "middleware reply"]],
+    );
+    assert.equal(client.store.evidence(incoming.pubkey)?.key, undefined);
+    assert.equal(keyQueries, 0);
+    assert.equal(await client.receive(event, "history"), false);
+  } finally {
+    bot.dispose();
+    await client.close();
+  }
+});

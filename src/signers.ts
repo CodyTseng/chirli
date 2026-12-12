@@ -1,6 +1,5 @@
-import { getPublicKey } from "nostr-tools";
 import type { EventTemplate } from "nostr-tools";
-import { hexKey, type Identity, type LocalIdentity } from "./protocol.js";
+import { hexKey, type Identity } from "./protocol.js";
 import { SignerError } from "./errors.js";
 import type { Signer } from "./signer.js";
 import { nsecSigner } from "./signers/nsec.js";
@@ -10,47 +9,7 @@ export type { Signer } from "./signer.js";
 export type { BunkerOptions } from "./signers/bunker.js";
 
 /** Internal protocol capabilities resolved once from the account signer. */
-export function identityFromSigner(
-  signer: Signer,
-  options: {
-    mode?: "nip4e";
-    encryptionKey: Uint8Array;
-    oldEncryptionKeys?: Uint8Array[];
-  },
-): Promise<LocalIdentity>;
-
-export function identityFromSigner(
-  signer: Signer,
-  options?: {
-    mode?: "nip17" | "nip4e";
-    encryptionKey?: Uint8Array;
-    oldEncryptionKeys?: Uint8Array[];
-  },
-): Promise<Identity>;
-
-export async function identityFromSigner(
-  signer: Signer,
-  options: {
-    mode?: "nip4e" | "nip17";
-    encryptionKey?: Uint8Array;
-    oldEncryptionKeys?: Uint8Array[];
-  } = {},
-): Promise<Identity> {
-  if (
-    options.mode !== undefined &&
-    options.mode !== "nip4e" &&
-    options.mode !== "nip17"
-  ) {
-    throw new TypeError("Invalid signer identity mode");
-  }
-  // Supplying a messaging key is the legacy explicit split-key form.
-  const mode = options.mode ?? (options.encryptionKey ? "nip4e" : "nip17");
-  if (mode === "nip17" && options.encryptionKey) {
-    throw new TypeError(
-      "nip17 signer identities do not accept split messaging keys",
-    );
-  }
-  // Every supported DM profile needs identity-key NIP-44, even with split outgoing keys.
+export async function identityFromSigner(signer: Signer): Promise<Identity> {
   for (const capability of [
     "getPublicKey",
     "signEvent",
@@ -73,24 +32,9 @@ export async function identityFromSigner(
     decrypt: (content: string, peer: string) =>
       signer.nip44Decrypt(peer, content),
   };
-  const common = {
+  return {
     pubkey,
     sign: (template: EventTemplate) => signer.signEvent(template),
     identityEncryption: crypto,
-  };
-  if (mode === "nip17") {
-    return {
-      ...common,
-      messaging: crypto,
-      oldEncryptionKeys: options.oldEncryptionKeys,
-    };
-  }
-  if (options.encryptionKey) {
-    getPublicKey(options.encryptionKey);
-  }
-  return {
-    ...common,
-    encryptionKey: options.encryptionKey,
-    oldEncryptionKeys: options.oldEncryptionKeys,
   };
 }

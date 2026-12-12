@@ -31,7 +31,7 @@ for (const mode of ["nip4e", "nip17"] as const) {
         owner.sign({
           kind: 10044,
           created_at: 10,
-          tags: [["n", getPublicKey(owner.encryptionKey)]],
+          tags: [["n", owner.pubkey]],
           content: "",
         }),
         owner.sign({
@@ -117,7 +117,7 @@ test("concurrent duplicate receipts cannot execute a failing rumor twice", async
       rumor(sender.pubkey, receiver.pubkey, "retry once"),
       sender,
       receiver.pubkey,
-      getPublicKey(receiver.encryptionKey),
+      receiver.pubkey,
     );
     assert.deepEqual(
       await Promise.all([
@@ -147,13 +147,13 @@ test("authenticated resubscription ignores pre-activation DMs but admits an elig
     rumor(sender.pubkey, receiver.pubkey, "/old", now - 60_000),
     sender,
     receiver.pubkey,
-    getPublicKey(receiver.encryptionKey),
+    receiver.pubkey,
   );
   const live = await wrap(
     rumor(sender.pubkey, receiver.pubkey, "new", now + 1),
     sender,
     receiver.pubkey,
-    getPublicKey(receiver.encryptionKey),
+    receiver.pubkey,
   );
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await new Promise<void>((resolve) => server.once("listening", resolve));
@@ -229,11 +229,7 @@ test("fractional, negative and unsafe signed timestamps are rejected before stor
         kind: 13,
         created_at: layer === "seal" ? invalidTime : base.created_at,
         tags: [["n", getPublicKey(sender.encryptionKey)]],
-        content: encrypt(
-          r,
-          sender.encryptionKey,
-          getPublicKey(receiver.encryptionKey),
-        ),
+        content: encrypt(r, sender.encryptionKey, receiver.pubkey),
       });
       const key = generateSecretKey();
       const event = finalizeEvent(
@@ -241,7 +237,7 @@ test("fractional, negative and unsafe signed timestamps are rejected before stor
           kind: 1059,
           created_at: layer === "giftwrap" ? invalidTime : base.created_at,
           tags: [["p", receiver.pubkey]],
-          content: encrypt(seal, key, getPublicKey(receiver.encryptionKey)),
+          content: encrypt(seal, key, receiver.pubkey),
         },
         key,
       );

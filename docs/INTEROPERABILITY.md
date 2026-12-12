@@ -1,29 +1,16 @@
 # NIP-17 and NIP-4E interoperability
 
-Chirli receives both standard NIP-17 and the PsstPsst NIP-4E profile in either Bot mode. Choose the mode that determines how your Bot sends to extension-capable peers.
-
-| Bot mode | Messaging key for extension peers |
-| --- | --- |
-| `nip17` (default) | The account identity key |
-| `nip4e` | A separate key held in the local keyring |
+Both modes use the account identity for NIP-44 operations. A Bot can receive standard NIP-17 and PsstPsst NIP-4E messages addressed to its identity key.
 
 ## Key selection and envelopes
 
-At startup, the Bot announces its inbox relays (kind `10050`) and its messaging key (kind `10044`). It verifies peer declarations and can also learn a peer's messaging key from an authenticated incoming seal. See [relay routing](RELAYS.md) for discovery, fallback and caching.
+At startup, the Bot announces its inbox relays (kind `10050`) and identity public key (kind `10044`). Public giftwrap routing uses the recipient's account key. Replies follow the triggering message's verified seal. A valid `n` tag supplies the encryption key. An absent tag selects the sender's identity key, while an invalid tag causes rejection. Proactive messages use the recipient's verified declaration and authenticated seal evidence. See [relay routing](RELAYS.md) for discovery and caching.
 
-- **Standard peer.** The Bot uses an empty-tag seal, a randomized seal timestamp and identity-key NIP-44, including when the Bot is in split-key mode.
-- **Extension peer.** The Bot uses the first `n` seal tag and the message timestamp. Both encryption layers target the peer's verified messaging key.
-- **Incoming messages.** The Bot can try the identity key and held split keys. It verifies the wrap, seal, message hash, author and one-to-one routing before exposing text.
+- For a standard peer, the Bot uses an empty-tag seal, a randomized seal timestamp and the peer's account key.
+- For an extension peer, the seal carries the sender's identity public key in the `n` tag and uses the message timestamp. Both encryption layers target the peer's verified messaging key.
+- On receipt, the Bot verifies the wrap, seal, message hash, author and one-to-one routing before exposing text.
 
-Public giftwrap routing uses the recipient's stable identity key. Self copies use the Bot's own messaging profile. A standard-mode Bot can still decrypt messages for split keys it retained from an earlier configuration.
-
-## Compatibility and key custody
-
-NIP-17 mode announces the account's own public key in the `n` tag. NIP-4E mode announces its current split key. Both modes receive both supported formats.
-
-A valid declaration or authenticated seal is evidence that a peer supports the extension. Metadata is limited to what the configured relays and local storage have observed. If another device publishes a conflicting key, use the [key migration procedure](KEYS.md#explicit-migration-and-upgrade).
-
-Use a persistent database and protect its [keyring](KEYS.md#durable-custody-and-failure-recovery). Signing credentials remain in the [signer](SIGNERS.md). Neither profile provides forward secrecy.
+The default `nip17` mode uses standard seals for self copies. The `nip4e` mode adds the identity public key in the self-copy seal's `n` tag. Each mode retains its own local history and session namespace. See [messaging identity](KEYS.md) for account upgrades and [signers](SIGNERS.md) for key access.
 
 ## References and example
 

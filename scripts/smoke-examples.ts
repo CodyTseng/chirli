@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-for (const name of [
+const examples = [
   "commands",
   "history",
   "session",
@@ -8,13 +8,12 @@ for (const name of [
   "signers",
   "nipcd",
   "interop",
-  "rotation",
   "storage",
   "allowlist",
-  "key-sync",
   "public",
   "async-reply",
-]) {
+];
+for (const name of examples) {
   console.log(`\nRunning example: ${name}`);
   const result = spawnSync(process.execPath, [`dist/examples/${name}.js`], {
     stdio: "inherit",
@@ -26,4 +25,4 @@ for (const name of [
       `Example ${name} failed (${result.status ?? result.signal})`,
     );
 }
-console.log("\nAll 14 offline examples passed.");
+console.log(`\nAll ${examples.length} offline examples passed.`);
