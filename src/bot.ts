@@ -58,10 +58,11 @@ export class Bot<S = Record<string, unknown>> {
       ...options,
       profile: structuredClone(options.profile),
       subscriptions: structuredClone(options.subscriptions),
-      relays: options.relays?.slice(),
-      readRelays: options.readRelays?.slice(),
-      writeRelays: options.writeRelays?.slice(),
-      discoveryRelays: options.discoveryRelays?.slice(),
+      relays: structuredClone(options.relays),
+      dmRelays: structuredClone(options.dmRelays),
+      readRelays: structuredClone(options.readRelays),
+      writeRelays: structuredClone(options.writeRelays),
+      discoveryRelays: structuredClone(options.discoveryRelays),
       blossomServers: options.blossomServers?.slice(),
       blossomDownloadOrigins: options.blossomDownloadOrigins?.slice(),
       publicInbox: options.publicInbox
@@ -74,7 +75,6 @@ export class Bot<S = Record<string, unknown>> {
         : undefined,
       storageKey: options.storageKey?.slice(),
     };
-    this.#options.dmRelays = options.dmRelays?.slice();
     this.#handlers = new BotHandlers(undefined, { sessionStore });
   }
 

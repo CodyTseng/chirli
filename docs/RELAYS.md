@@ -1,6 +1,18 @@
 # Relay roles
 
-Set each relay role independently. The common `relays` option supplies any role you leave unspecified.
+Choose where to **listen** separately from where to **publish or look up data**.
+
+Set `dm: true` to receive DMs. For public events, [register filters](PUBLIC.md#public-listening-and-registration) on specific relays. Relay settings alone do not enable either listener.
+
+## How the Bot chooses a DM inbox
+
+1. **Configured inbox.** If you set `dmRelays`, Chirli uses it and updates the account's kind 10050 announcement when the list changes. The shared `relays` option supplies `dmRelays` when you omit it.
+2. **Existing inbox.** Otherwise, Chirli looks for a verified kind 10050 on `writeRelays`. Without configured write relays it uses the discovery relays and follows the account's advertised write relays. The built-in lookup also checks the default DM relays. Chirli reuses the latest verified list without republishing it.
+3. **New inbox.** If the lookup finds no announcement, Chirli uses `DEFAULT_DM_RELAYS` and publishes the list. If the lookup fails, it uses the local fallback and defers the new announcement.
+
+An explicitly empty announcement is preserved. Chirli uses the default relays locally until you configure a replacement. Setting `dm: false` or omitting `dm` turns off automatic reception. Sending and account announcements remain available.
+
+To override the defaults, pass your own relay URLs.
 
 ```ts
 const bot = new Bot({
@@ -20,11 +32,13 @@ await bot.start();
 | `writeRelays` | Publish commands and account metadata | Same as `readRelays` |
 | `discoveryRelays` | Find peer relay lists and distribute public account announcements | Same as `readRelays` and `writeRelays` |
 
-Defaults are exported as `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WRITE_RELAYS` and `DEFAULT_DISCOVERY_RELAYS`. The DM and write lists must be nonempty. Pass `readRelays: []` or `discoveryRelays: []` to omit the respective role. The live examples map these roles to [environment variables](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md).
+Defaults are exported as `DEFAULT_DM_RELAYS`, `DEFAULT_READ_RELAYS`, `DEFAULT_WRITE_RELAYS` and `DEFAULT_DISCOVERY_RELAYS`. Explicit DM and write lists must be nonempty. Pass `readRelays: []` or `discoveryRelays: []` to omit the respective role. The live examples map these roles to [environment variables](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md).
 
 ## Account announcements
 
-Before opening its inboxes, Chirli reads the account’s newest verified `10002`, `10050`, and `10063` from discovery and explicitly configured write/DM relays. It also checks the account’s advertised write relays for its DM and Blossom lists. An explicitly configured role (including the common `relays` shorthand) takes precedence. With `dm: "inherit"`, the supplied `dmRelays` is the fallback for the account’s verified inbox list. Omitted roles and Blossom servers inherit usable values from the account announcements. Built-in defaults fill settings that have no usable remote value. An empty remote DM list is preserved while outbound routing can still use its DM relay fallback. Chirli keeps the newest verified version of each list in the local database. Older replicas cannot roll back those settings. If every bootstrap query fails, Chirli reports the failure and skips list publication for that attempt. If an advertised write relay cannot be checked and an inherited DM or Blossom list is still unknown, Chirli uses its runtime fallback and defers publishing that list.
+Before opening its inboxes, Chirli reads the account's verified relay list (10002), DM inbox (10050) and Blossom servers (10063). It checks discovery and configured relays for account metadata and uses the [inbox rules above](#how-the-bot-chooses-a-dm-inbox) for DMs.
+
+Omitted read, write and Blossom lists inherit usable account values before falling back to built-in defaults. Explicit settings, including `relays` for read and write, take precedence. Chirli keeps the newest verified version of each list in the local database. Older replicas cannot roll back those settings. If an initial account lookup fails, Chirli reports the error and pauses list publication, including retries through `flushAnnouncements()`. The next successful startup checks pending lists against the latest verified announcements before retrying them. If an advertised write relay cannot be checked and an inherited DM or Blossom list is still unknown, Chirli uses its runtime fallback and defers publishing that list.
 
 | Kind | Published data | Targets |
 | --- | --- | --- |
@@ -90,7 +104,7 @@ Configure public listening explicitly using `subscriptions` or `bot.subscribe()`
 
 Physical connection health, subscription usability and initial read completion are separate. The built-in pool considers a relay connected only while its current WebSocket is OPEN; EOSE, REQ rejection and AUTH completion are not connection signals. Heartbeat failure retires the socket. An OPEN socket waiting for EOSE remains connected, but an OPEN socket does not repair a failed REQ. These are internal checks, with no new public status API. A custom Transport without a physical socket probe remains unknown and uses its own subscription lifecycle; Chirli never infers its socket state from EOSE.
 
-Failed subscription attempts are removed immediately and late callbacks are fenced. With `reconnect:false`, no background retry is scheduled. If every replica for a public filter becomes unavailable, a successful `syncCommands()` on a catalog owner reopens that filter on its configured relays. With catalog management disabled, restart the Bot with `await bot.stop(); await bot.start()` to reopen subscriptions manually. A filter with a usable replica keeps its current subscriptions, including replicas still awaiting their initial read completion. Automatic reconnect remains the default and repairs replica demand independently with the existing backoff.
+Automatic reconnect is enabled by default. Each relay retries independently. Callbacks from failed attempts are ignored. With `reconnect: false`, call `await bot.stop()` followed by `await bot.start()` to reopen the configured subscriptions. Command registration and announcement retries leave subscriptions alone.
 
 Initial reads and reconnect scans can deliver DMs at or after first activation through the same middleware and router as live DMs. They can also restore eligible outgoing self copies and retry pending outgoing publications. They never rerun a previously claimed business input. Stop fences delayed recovery and cancels reconnect demand.
 

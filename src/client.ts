@@ -168,6 +168,10 @@ export interface CommonClientOptions {
   metadataCache?: false | MetadataCacheOptions;
   reconnect?: false | ReconnectOptions;
   recovery?: false | RecoveryOptions;
+  /** Enable automatic DM reception and recovery. Defaults to false. */
+  dm?: boolean;
+  /** Override the account inbox. Otherwise use shared relays, verified 10050 or defaults. */
+  dmRelays?: readonly string[];
   relays?: string[];
   readRelays?: string[];
   writeRelays?: string[];
@@ -184,10 +188,6 @@ export interface CommonClientOptions {
 
 /** Invalid backend and protocol combinations are rejected before runtime in TypeScript. */
 type ClientConfiguration = CommonClientOptions &
-  (
-    | { dm?: false; dmRelays?: string[] }
-    | { dm?: boolean | "inherit"; dmRelays: string[] }
-  ) &
   (
     | {
         transport: Transport;
@@ -223,6 +223,8 @@ export class Client {
       relays: string[];
     };
   private metadataLookupRelays: string[];
+  private readonly dmRelayFallback: string[];
+  private readonly accountLookupRelays: string[];
   private readonly profile: Record<string, string>;
   private readonly inheritedLists: {
     dm: boolean;
@@ -306,19 +308,8 @@ export class Client {
   private constructor(input: ClientConfiguration & { identity: Identity }) {
     rejectRemovedIntakeOptions(input);
     const { identity, ...configuration } = input;
-    if (
-      configuration.dm !== undefined &&
-      typeof configuration.dm !== "boolean" &&
-      configuration.dm !== "inherit"
-    )
-      throw new TypeError('dm must be true, false, or "inherit"');
-    if (
-      configuration.dm &&
-      (!Array.isArray(configuration.dmRelays) || !configuration.dmRelays.length)
-    )
-      throw new TypeError(
-        "Enabling DM intake requires explicit dmRelays with a nonempty list of WebSocket URLs",
-      );
+    if (configuration.dm !== undefined && typeof configuration.dm !== "boolean")
+      throw new TypeError("dm must be boolean");
     if (
       configuration.announceCommands !== undefined &&
       typeof configuration.announceCommands !== "boolean"
@@ -337,12 +328,13 @@ export class Client {
       ({ relays }) => [...relays],
     );
     const roles = relayRoles(configuration);
+    // Account discovery updates the active list in place across stop/start cycles.
+    this.dmRelayFallback = roles.dmRelays.slice();
     this.profile = profileFields(configuration.profile);
     this.inheritedLists = {
       dm:
-        configuration.dm === "inherit" ||
-        (configuration.dmRelays === undefined &&
-          configuration.relays === undefined),
+        configuration.dmRelays === undefined &&
+        configuration.relays === undefined,
       read:
         configuration.readRelays === undefined &&
         configuration.relays === undefined,
@@ -351,6 +343,15 @@ export class Client {
         configuration.relays === undefined,
       blossom: configuration.blossomServers === undefined,
     };
+    const inherit = this.inheritedLists;
+    this.accountLookupRelays = relayUnion(
+      roles.discoveryRelays,
+      inherit.write ? [] : roles.writeRelays,
+      !inherit.dm ||
+        (inherit.write && configuration.discoveryRelays === undefined)
+        ? roles.dmRelays
+        : [],
+    );
     this.blossomServers = normalizeBlossomServers(configuration.blossomServers);
     this.blossomDownloadOrigins = normalizeBlossomDownloadOrigins(
       configuration.blossomDownloadOrigins,
@@ -506,34 +507,28 @@ export class Client {
   }
 
   private async refreshAccountLists(adopt: boolean, active = () => true) {
-    const { discoveryRelays, dmRelays, readRelays, writeRelays } = this.options;
+    const { dmRelays, readRelays, writeRelays } = this.options;
     const inherit = this.inheritedLists;
-    const relays = relayUnion(
-      discoveryRelays,
-      inherit.write ? [] : writeRelays,
-      inherit.dm ? [] : dmRelays,
-    );
+    const relays = this.accountLookupRelays;
     const result = await readAccountLists(
       this.pubkey,
       this.transport,
-      relays.length ? relays : this.metadataLookupRelays,
+      relays.length ? relays : writeRelays,
       this.knownAccountLists,
-    ).catch((error) => {
-      if (active()) this.report(error);
-      return undefined;
-    });
+      inherit.dm && !inherit.write ? writeRelays : undefined,
+    );
     if (!active()) return;
-    this.accountListsReady = !!result;
-    if (result) this.rememberAccountLists(result.events);
-    if (result?.followupError) this.report(result.followupError);
+    this.accountListsReady = !result.bootstrapError;
+    this.rememberAccountLists(result.events);
+    if (result.bootstrapError) this.report(result.bootstrapError);
+    if (result.followupError) this.report(result.followupError);
     const events = this.knownAccountLists;
     const missing = (kind: number) =>
       !events.some((event) => event.kind === kind);
     this.deferredAccountKinds = new Set();
-    if (!result && (inherit.read || inherit.write) && missing(10002))
-      this.deferredAccountKinds.add(10002);
-    if (!result || result.followupError) {
-      if (inherit.dm && missing(10050)) this.deferredAccountKinds.add(10050);
+    if (result.followupError) {
+      if (inherit.dm && inherit.write && missing(10050))
+        this.deferredAccountKinds.add(10050);
       if (inherit.blossom && missing(10063))
         this.deferredAccountKinds.add(10063);
     }
@@ -574,8 +569,7 @@ export class Client {
       this.options.blossomServers = blossom;
       this.refreshAttachmentOrigins();
     }
-    if (inbox && inherit.dm && dmList(inbox.tags).length)
-      this.metadata.rememberOwn(inbox);
+    if (inbox && inherit.dm) this.metadata.rememberOwn(inbox);
   }
 
   private resolveAccountLists(events: Event[]) {
@@ -588,7 +582,7 @@ export class Client {
     const write = roles ? advertisedRelays(roles.tags, "write") : [];
     return {
       inbox,
-      dm: decisions.dm && dm.length ? dm : this.options.dmRelays,
+      dm: decisions.dm && dm.length ? dm : this.dmRelayFallback,
       read:
         decisions.read && roles && (read.length || write.length)
           ? read
@@ -1544,9 +1538,9 @@ export class Client {
     ) {
       await this.reconcileCommands();
     }
-    if (pendingKey) await this.publishMetadata();
-    else if (this.announcements.hasPending())
-      await this.announcements.retry(this.deferredAccountKinds);
+    // Retry only after checking the journal against the latest verified account lists.
+    if (pendingKey || this.announcements.hasPending())
+      await this.publishMetadata();
   }
 
   async refreshPeer(peer: string): Promise<{

@@ -5,6 +5,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { MemoryRelay } from "../examples/_support.js";
 import {
   Bot,
+  DEFAULT_DM_RELAYS,
   generateSecretKey,
   nsecSigner,
   type Transport,
@@ -445,20 +446,201 @@ test("omitting subscriptions and the DM switch leaves direct intake available", 
   }
 });
 
-test("automatic DM intake requires explicit nonempty dmRelays", async () => {
-  const { base, wire } = subscriber();
-  for (const dmMode of [true, "inherit"] as const) {
-    for (const dmRelays of [undefined, []]) {
-      const bot = Reflect.construct(Bot, [
-        { ...base, dm: dmMode, dmRelays, relays: [dm] },
-      ]) as Bot;
-      try {
-        await assert.rejects(bot.start(), /requires explicit dmRelays/);
-      } finally {
-        await bot.close();
+const sharedRelays = [read];
+for (const [name, options, advertised, expected] of [
+  ["defaults", { dm: true }, false, DEFAULT_DM_RELAYS],
+  ["the existing inbox", { dm: true }, true, [dm]],
+  ["shared relays", { dm: true, relays: sharedRelays }, false, [read]],
+  [
+    "explicit overrides",
+    { dm: true, relays: sharedRelays, dmRelays: [custom] },
+    true,
+    [custom],
+  ],
+] as const) {
+  test(`automatic DM intake uses ${name}`, async () => {
+    const { base, business, wire } = subscriber();
+    const bot = new Bot({
+      ...base,
+      dmRelays: undefined,
+      ...options,
+    });
+    try {
+      if (advertised)
+        await wire.publish(
+          [read],
+          await base.signer.signEvent({
+            kind: 10050,
+            created_at: 1,
+            tags: [["relay", dm]],
+            content: "",
+          }),
+        );
+      await bot.start();
+      assert.deepEqual(
+        business().map(({ relay }) => relay),
+        expected,
+      );
+      const [inbox] = await wire.query([read], {
+        kinds: [10050],
+        authors: [bot.pubkey],
+        limit: 1,
+      });
+      assert.deepEqual(
+        inbox.tags,
+        expected.map((url) => ["relay", url]),
+      );
+    } finally {
+      await bot.close();
+      wire.close();
+    }
+  });
+}
+
+for (const mode of ["nip17", "nip4e"] as const) {
+  test(`${mode}: clearing the inbox resets subscriptions and self delivery`, async () => {
+    const { base, business, wire } = subscriber();
+    const sent: string[] = [];
+    let inbox: Event;
+    const bot = new Bot({
+      ...base,
+      mode,
+      dm: true,
+      dmRelays: undefined,
+      writeRelays: undefined,
+      discoveryRelays: [custom],
+      transport: {
+        ...base.transport,
+        async query(relays, filter) {
+          const events = await wire.query(relays, filter);
+          // Only the discovery relay has the account's signed inbox list.
+          if (relays.includes(custom) && filter.kinds?.includes(10050))
+            events.push(inbox);
+          return events;
+        },
+        async publish(relays, event) {
+          if (event.kind === 1059) sent.push(...relays);
+          return wire.publish(relays, event);
+        },
+      },
+    });
+    const announce = (created_at: number, tags: string[][]) =>
+      base.signer.signEvent({ kind: 10050, created_at, tags, content: "" });
+    try {
+      inbox = await announce(1, [["relay", dm]]);
+      await bot.start();
+      assert.deepEqual(
+        business().map(({ relay }) => relay),
+        [dm],
+      );
+      await bot.stop();
+      inbox = await announce(2, []);
+      await bot.start();
+      assert.deepEqual(
+        business()
+          .slice(1)
+          .map(({ relay }) => relay),
+        DEFAULT_DM_RELAYS,
+      );
+      await bot.send(bot.pubkey, "note to self");
+      assert.deepEqual(sent, DEFAULT_DM_RELAYS);
+      assert.deepEqual(await wire.query([read], { kinds: [10050] }), []);
+    } finally {
+      await bot.close();
+      wire.close();
+    }
+  });
+}
+
+for (const source of [
+  "write",
+  "default",
+  "offline",
+  "discovery-failure",
+] as const) {
+  test(`DM inbox lookup uses ${source} relays without replacing an existing declaration`, async () => {
+    const { base, business, wire } = subscriber();
+    const inbox = await base.signer.signEvent({
+      kind: 10050,
+      created_at: 1,
+      tags: [["relay", dm]],
+      content: "",
+    });
+    const queries: string[][] = [];
+    const errors: unknown[] = [];
+    const bot = new Bot({
+      ...base,
+      dm: true,
+      dmRelays: undefined,
+      writeRelays: source === "default" ? undefined : [read],
+      discoveryRelays: source === "default" ? undefined : [custom],
+      transport: {
+        ...base.transport,
+        async query(relays, filter) {
+          if (source === "discovery-failure" && filter.kinds?.includes(10002))
+            throw new Error("discovery unavailable");
+          if (!filter.kinds?.includes(10050)) return wire.query(relays, filter);
+          queries.push(relays);
+          if (source === "offline") throw new Error("inbox unavailable");
+          return relays.includes(
+            source === "default" ? DEFAULT_DM_RELAYS[0] : read,
+          )
+            ? [inbox]
+            : [];
+        },
+      },
+    });
+    bot.onError((error) => {
+      errors.push(error);
+    });
+    try {
+      await bot.start();
+      if (source === "default") {
+        assert.ok(queries[0].includes("wss://relay.primal.net/"));
+      } else {
+        assert.deepEqual(queries, [[read]]);
       }
+      assert.equal(
+        errors.length,
+        source === "offline" || source === "discovery-failure" ? 1 : 0,
+      );
+      assert.deepEqual(
+        business().map(({ relay }) => relay),
+        source === "offline" ? DEFAULT_DM_RELAYS : [dm],
+      );
+      await bot.flushAnnouncements();
+      assert.deepEqual(await wire.query([read], { kinds: [10050] }), []);
+    } finally {
+      await bot.close();
+      wire.close();
+    }
+  });
+}
+
+test("invalid DM settings never enable default relays", async () => {
+  const { base, wire, requests } = subscriber();
+  const defaults = { ...base, dm: true, dmRelays: undefined };
+  for (const [options, error] of [
+    [{ dm: "inherit" }, /dm must be boolean/],
+    [{ relays: null }, /relays must be a nonempty array/],
+    [{ writeRelays: null }, /writeRelays must be a nonempty array/],
+    [{ readRelays: null }, /readRelays must be an array/],
+    [{ discoveryRelays: null }, /discoveryRelays must be an array/],
+    [{ dmRelays: null }, /dmRelays must be a nonempty array/],
+    [{ dmRelays: [], relays: [dm] }, /dmRelays must be a nonempty array/],
+    [
+      { dmRelays: ["https://invalid.example"] },
+      /dmRelays must be a nonempty array/,
+    ],
+  ] as const) {
+    const bot = Reflect.construct(Bot, [{ ...defaults, ...options }]) as Bot;
+    try {
+      await assert.rejects(bot.start(), error);
+    } finally {
+      await bot.close();
     }
   }
+  assert.deepEqual(requests, []);
   wire.close();
 });
 

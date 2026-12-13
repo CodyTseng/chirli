@@ -28,7 +28,6 @@ for (const mode of ["nip4e", "nip17"] as const) {
     database: ":memory:",
     relays,
     dm: true,
-    dmRelays: relays,
     transport: network.transport(),
   });
   const create = () => {
@@ -39,7 +38,6 @@ for (const mode of ["nip4e", "nip17"] as const) {
       storageKey,
       relays,
       dm: true,
-      dmRelays: relays,
       transport: network.transport(),
     });
     service.use(async (ctx, next) => {

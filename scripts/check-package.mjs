@@ -158,7 +158,7 @@ const wire = {
 for (const mode of ['nip4e', 'nip17']) {
   const signer = nsecSigner(generateSecretKey());
   const relays = ['ws://unused.invalid'];
-  const bot = new Bot({mode, signer, database:':memory:', transport:wire, relays, dm:true, dmRelays:relays});
+  const bot = new Bot({mode, signer, database:':memory:', transport:wire, dm:true});
   assert.equal('observe' in bot, false);
   assert.equal('announce' in bot, false);
   assert.equal('syncCommands' in bot, false);
@@ -201,7 +201,7 @@ const replyFile = (bot: Bot, ctx: Context): [Promise<SendResult>, Promise<SendRe
 const relayCode:RelayErrorCode='RELAY_CONNECT_TIMEOUT';
 const safeError=new RelayError('Relay connection timeout',{relay:'wss://relay.invalid/private?token=hidden',operation:'connect',code:relayCode});
 const defaults:readonly string[]=DEFAULT_DM_RELAYS;
-const noKey=new Bot({signer:nsecSigner(generateSecretKey()),database:':memory:'});
+const noKey=new Bot({signer:nsecSigner(generateSecretKey()),dm:true,database:':memory:'});
 const mode: ProtocolMode = 'nip17';
 const bot = new Bot<{count:number}>({mode, signer:nsecSigner(generateSecretKey()), database:':memory:', storageKey:generateSecretKey(), relays:['ws://unused.invalid']});
 bot.use(inboundAllowlist([]));

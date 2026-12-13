@@ -16,7 +16,6 @@ const bot = new Bot({
   database: ":memory:",
   relays,
   dm: true,
-  dmRelays: relays,
   readRelays: relays,
   subscriptions: [{ relays, filters: [{ kinds: [1, 1111] }] }],
   transport: network.transport(),
@@ -26,7 +25,6 @@ const user = new Bot({
   database: ":memory:",
   relays,
   dm: true,
-  dmRelays: relays,
   transport: network.transport(),
 });
 let privateReply = "";

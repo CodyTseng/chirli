@@ -43,7 +43,7 @@ export function advertisedRelays(
 
 export function relayRoles(input: {
   relays?: string[];
-  dmRelays?: string[];
+  dmRelays?: readonly string[];
   readRelays?: string[];
   writeRelays?: string[];
   discoveryRelays?: readonly string[];
@@ -66,28 +66,20 @@ export function relayRoles(input: {
     }
     return relayUnion([...(value ?? fallback)]);
   };
-  if (input.relays !== undefined) {
-    list(input.relays, [], "relays");
-  }
+  const {
+    relays,
+    dmRelays = relays,
+    readRelays = relays,
+    writeRelays = relays,
+    discoveryRelays = relays,
+  } = input;
+  if (relays !== undefined) list(relays, [], "relays");
   return {
-    dmRelays: list(
-      input.dmRelays ?? input.relays,
-      DEFAULT_DM_RELAYS,
-      "dmRelays",
-    ),
-    readRelays: list(
-      input.readRelays ?? input.relays,
-      DEFAULT_READ_RELAYS,
-      "readRelays",
-      true,
-    ),
-    writeRelays: list(
-      input.writeRelays ?? input.relays,
-      DEFAULT_WRITE_RELAYS,
-      "writeRelays",
-    ),
+    dmRelays: list(dmRelays, DEFAULT_DM_RELAYS, "dmRelays"),
+    readRelays: list(readRelays, DEFAULT_READ_RELAYS, "readRelays", true),
+    writeRelays: list(writeRelays, DEFAULT_WRITE_RELAYS, "writeRelays"),
     discoveryRelays: list(
-      input.discoveryRelays ?? input.relays,
+      discoveryRelays,
       DEFAULT_DISCOVERY_RELAYS,
       "discoveryRelays",
       true,

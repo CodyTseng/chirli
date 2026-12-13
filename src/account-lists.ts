@@ -44,19 +44,42 @@ export async function readAccountLists(
   transport: Transport,
   relays: string[],
   known: Event[],
-): Promise<{ events: Event[]; followupError?: unknown }> {
-  const initial = await messagingMetadata(
-    pubkey,
-    ACCOUNT_LIST_KINDS,
-    transport,
-    relays,
-  );
+  inboxWrites?: string[],
+): Promise<{
+  events: Event[];
+  bootstrapError?: Error;
+  followupError?: unknown;
+}> {
+  // Keep the inbox lookup independent of discovery when write relays are configured.
+  const requests = inboxWrites
+    ? [
+        messagingMetadata(pubkey, [10002, 10063], transport, relays),
+        messagingMetadata(pubkey, [10050], transport, inboxWrites),
+      ]
+    : [messagingMetadata(pubkey, ACCOUNT_LIST_KINDS, transport, relays)];
+  const initial: Event[] = [];
+  const failures: unknown[] = [];
+  for (const result of await Promise.allSettled(requests)) {
+    if (result.status === "fulfilled") initial.push(...result.value);
+    else failures.push(result.reason);
+  }
   const observed = latestAccountLists(known, initial);
+  if (failures.length) {
+    // Use any verified lists locally, but do not replace lists after an incomplete read.
+    return {
+      events: observed,
+      bootstrapError: new AggregateError(
+        failures,
+        "Account relay lookup failed",
+      ),
+    };
+  }
   const roles = observed.find((event) => event.kind === 10002);
   if (!roles) return { events: observed };
 
   const queried = new Set(relays.map((url) => new URL(url).href));
-  const missing = [10050, 10063].some(
+  const followupKinds = inboxWrites ? [10063] : [10050, 10063];
+  const missing = followupKinds.some(
     (kind) => !initial.some((event) => event.kind === kind),
   );
   const writes = advertisedRelays(roles.tags, "write")
@@ -67,7 +90,7 @@ export async function readAccountLists(
   if (!writes.length) return { events: observed };
   const other = await Promise.allSettled(
     writes.map((url) =>
-      messagingMetadata(pubkey, [10050, 10063], transport, [url]),
+      messagingMetadata(pubkey, followupKinds, transport, [url]),
     ),
   );
   const errors = other.flatMap((result) =>

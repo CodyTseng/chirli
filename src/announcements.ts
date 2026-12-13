@@ -199,10 +199,6 @@ export class Announcements {
     });
   }
 
-  retry(deferred: ReadonlySet<number>) {
-    return this.serialize(() => this.drain(deferred));
-  }
-
   private async drain(deferred: ReadonlySet<number>) {
     const results = await Promise.allSettled(
       this.state.pending

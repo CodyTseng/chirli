@@ -442,6 +442,71 @@ test("a discovery ACK cannot replace write or DM ACKs, and only failed groups su
   }
 });
 
+for (const change of ["replaced", "cleared", "unchanged"] as const) {
+  test(`an incomplete restart defers pending inbox writes until reconciliation: ${change}`, async () => {
+    const signer = nsecSigner(generateSecretKey());
+    const write = "ws://write.invalid";
+    let current: Event | undefined;
+    let incomplete = false;
+    const attempts: string[] = [];
+    const bot = new PublicBot({
+      signer,
+      dm: true,
+      database: ":memory:",
+      writeRelays: [write],
+      discoveryRelays: [],
+      recovery: false,
+      transport: {
+        async query(urls, filter) {
+          if (incomplete && filter.kinds?.includes(10002))
+            throw new Error("lookup offline");
+          return current && urls.includes(write) && matchFilter(filter, current)
+            ? [current]
+            : [];
+        },
+        async publish(urls, event) {
+          if (event.kind !== 10050) return;
+          if (urls.includes(write)) current = event;
+          else {
+            attempts.push(event.id);
+            if (attempts.length === 1) throw new Error("DM group offline");
+          }
+        },
+        subscribe: () => ({ ready: Promise.resolve(), close() {} }),
+        close() {},
+      },
+    });
+    try {
+      await assert.rejects(bot.start(), /DM group offline/);
+      assert.ok(current);
+      const original = current.id;
+      assert.deepEqual(attempts, [original]);
+      if (change !== "unchanged")
+        current = await signer.signEvent({
+          kind: 10050,
+          created_at: current.created_at + 1,
+          content: "",
+          tags: change === "cleared" ? [] : [["relay", "ws://new.invalid"]],
+        });
+      incomplete = true;
+      await bot.start();
+      await bot.flushAnnouncements();
+      assert.deepEqual(attempts, [original]);
+      await bot.stop();
+      incomplete = false;
+      await bot.start();
+      await bot.flushAnnouncements();
+      assert.deepEqual(
+        attempts,
+        change === "unchanged" ? [original, original] : [original],
+      );
+    } finally {
+      await bot.close();
+      await signer.close();
+    }
+  });
+}
+
 test("discovery failure or a slow discovery attempt cannot block readiness or queue retries", async () => {
   const write = "ws://write.invalid/",
     dm = "ws://dm.invalid/",

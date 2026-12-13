@@ -26,10 +26,14 @@ function configurations(
   // @ts-expect-error Use middleware or handlers to observe input.
   new Bot(options).observe(() => {});
   void new Bot({ signer, dmRelays: ["wss://inbox.example"], dm: true });
-  // @ts-expect-error DM intake requires an explicit relay list.
   void new Bot({ signer, dm: true });
-  // @ts-expect-error The inherited inbox also requires explicit fallback relays.
-  void new Bot({ signer, dm: "inherit", relays: ["wss://inbox.example"] });
+  // @ts-expect-error DM reception is a boolean switch.
+  void new Bot({ signer, dm: "inherit" });
+  void new Bot({
+    signer,
+    dm: true,
+    dmRelays: ["wss://inbox.example"] as const,
+  });
   void new Bot({ signer, transportOptions: { eoseTimeoutMs: 25000 } });
   // @ts-expect-error Both modes use the identity public key.
   void new Bot({ signer, mode: "nip4e", keyRotation: { intervalMs: 1000 } });

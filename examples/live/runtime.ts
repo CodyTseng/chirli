@@ -113,8 +113,8 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
       mode: config.mode,
       storageKey: config.storageKey,
       database: config.database,
-      dm: hasDmRelays ? true : "inherit",
-      dmRelays: config.relays,
+      dm: true,
+      dmRelays: hasDmRelays ? config.relays : undefined,
       readRelays:
         hasCommonRelays || process.env.CHIRLI_READ_RELAYS !== undefined
           ? config.readRelays
@@ -123,7 +123,10 @@ See examples/live/README.md for persistent keys, bunker, allowlist and relay set
         hasCommonRelays || process.env.CHIRLI_WRITE_RELAYS !== undefined
           ? config.writeRelays
           : undefined,
-      discoveryRelays: config.discoveryRelays,
+      discoveryRelays:
+        hasCommonRelays || process.env.CHIRLI_DISCOVERY_RELAYS !== undefined
+          ? config.discoveryRelays
+          : undefined,
       profile: config.profile,
     });
 

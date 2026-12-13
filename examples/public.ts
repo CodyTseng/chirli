@@ -24,7 +24,6 @@ const bot = new Bot({
   database: ":memory:",
   relays,
   dm: true,
-  dmRelays: relays,
   transport,
   readRelays: relays,
 });
@@ -34,7 +33,6 @@ const user = new Bot({
   database: ":memory:",
   relays,
   dm: true,
-  dmRelays: relays,
   transport: network.transport(),
 });
 const scopes = ["kind:14", "kind:1", "kind:1111"] as const;

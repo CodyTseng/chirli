@@ -1,7 +1,7 @@
 # All settings are optional for a NEW bot. Leave unused settings commented out.
 # No signer: generate/reuse <database>.identity.json (0600), log public key only.
 # No storage key: PLAINTEXT local storage. Wire DMs remain encrypted.
-# No relay settings: PsstPsst DM defaults and separate read/write discovery defaults.
+# No relay settings: reuse the account inbox or publish the DM defaults for a new account.
 # CHIRLI_NSEC=your-existing-bot-nsec
 # CHIRLI_STORAGE_KEY=independent-64-hex-storage-key
 # CHIRLI_RELAYS=wss://your-first-relay.example,wss://your-second-relay.example

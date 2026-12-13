@@ -11,7 +11,6 @@ const alice = new Bot({
   signer: aliceSigner,
   relays,
   dm: true,
-  dmRelays: relays,
   database: ":memory:",
   storageKey: generateSecretKey(),
 });
@@ -19,7 +18,6 @@ const bob = new Bot({
   signer: bobSigner,
   relays,
   dm: true,
-  dmRelays: relays,
   database: ":memory:",
   storageKey: generateSecretKey(),
 });
