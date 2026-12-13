@@ -17,7 +17,7 @@ The default standard mode follows the official nostr-protocol NIP-17, NIP-59 and
 
 ## License verification for this checkout
 
-Direct dependency/license metadata and license files were inspected locally on 2026-11-15: nostr-tools 2.26.0 uses Unlicense; ws 8.22.0 uses MIT. The earlier notice calling nostr-tools MIT was incorrect and has been corrected. TypeScript 5.9.3 uses Apache-2.0; tsx 4.23.15, @types/node 24.19.2 and @types/ws 8.18.2 use MIT. The lockfile records the exact versions and transitive license metadata; installed dependency directories retain their original license texts.
+The local license review on 2026-11-15 confirmed that nostr-tools 2.26.0 uses Unlicense. The updated ws 8.23.0 package retains the MIT license. The earlier notice calling nostr-tools MIT was incorrect and has been corrected. TypeScript 5.9.3 uses Apache-2.0; tsx 4.23.15, @types/node 24.19.2 and @types/ws 8.18.2 use MIT. The lockfile records the exact versions and transitive license metadata; installed dependency directories retain their original license texts.
 
 Dependencies are not bundled into the Chirli tarball. Compiled SDK/examples are original project code; the local relay fixture is maintained within this project. The upstream PsstPsst source extraction generator and disposable-key compatibility fixture remain development-only and are excluded from the npm artifact. No source code was copied from grammY or another bot framework. Do not remove upstream notices if redistributing derived fixtures or regenerated source.
 
