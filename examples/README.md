@@ -19,7 +19,7 @@ npm run build
 npm run examples:smoke
 ```
 
-The smoke suite runs **14 independent demos**. Each uses disposable accounts and a memory transport, asserts its result and exits. No public relays, real credentials or model providers are contacted.
+The smoke suite runs **12 independent demos**. Each uses disposable accounts and a memory transport, asserts its result and exits. No public relays, real credentials or model providers are contacted.
 
 The storage and command-restart demos use isolated temporary files and remove them afterward. The other demos use in-memory storage. Build once before running individual demos:
 
@@ -34,7 +34,9 @@ The storage and command-restart demos use isolated temporary files and remove th
 | [Typed commands](nipcd.ts) | `npm run example:nipcd` | Zod validation, authorization, publication and restart withdrawal |
 | [Interoperability](interop.ts) | `npm run example:interop` | Exchange messages between protocol modes |
 | [Custom storage](storage.ts) | `npm run example:storage` | Custom message history and internal session recovery |
-| [Allowlist](allowlist.ts) | `npm run example:allowlist` | Reject senders before persistence and handlers |
+| [Allowlist](allowlist.ts) | `npm run example:allowlist` | Stop unlisted senders after the ID claim, before DM history and handlers |
+| [Public events](public.ts) | `npm run example:public` | Share a command across DMs, notes and comments |
+| [Delayed replies](async-reply.ts) | `npm run example:async-reply` | Keep the original event and reply after a handler finishes |
 
 Compiled demos live in `dist/examples/` and import the public `chirli` export. You can also run them with Node, for example `node dist/examples/commands.js`.
 
@@ -76,7 +78,7 @@ Use [storage.ts](storage.ts) to see an actual close/reopen cycle. In an applicat
 
 [nipcd.ts](nipcd.ts) adds `/sum`, checks the caller, restarts with a reduced registry, adds a command at runtime, then restarts with an empty registry. The disposable identity and relay remain the same.
 
-All command definitions are public on configured write relays. The demo reports:
+This demo publishes each registered definition to an in-memory relay. The demo reports:
 
 ```text
 public commands across restart 2 -> 1 -> 2 -> 0
@@ -98,19 +100,17 @@ User-installed kind `10992` lists are untouched. See [command lifecycle](../docs
 
 ## Ownership and boundaries
 
-The application closes Bot before its injected signer, transport or storage. Bot closes resources it creates internally. Closing a Bot detaches that Bot and leaves the shared Bot running.
+The application closes Bot before its injected signer, transport or storage. Bot closes resources it creates internally. Closing one Bot leaves application-owned resources available to other Bots.
 
 [_support.ts](_support.ts) contains a simplified `MemoryRelay` and a sequential request/reply harness. It exercises real SDK signing, encryption, verification and processing, but does not model network failures, AUTH, relay replacement or reconnect. Each scripted request expects one reply.
 
 Demos deliberately print their own scripted text. The SDK has no default message logger. These walkthroughs do not establish public-relay availability, physical-device interoperability or production readiness; see [interoperability](../docs/INTEROPERABILITY.md) and [security boundaries](../SECURITY.md).
 
-Run `npm run example:allowlist` after building to try `bot.use(allowlist([...]))` with disposable keys and an in-memory transport. An application middleware counter shows that only accepted messages reach it. [Allowlist example](allowlist.ts)
-
 ## Public notes, comments and DMs
 
-`npm run example:public` runs `examples/public.ts` entirely in memory with disposable identities. One `/ping` handler receives kind 14, 1 and 1111; output identifies encrypted versus public replies. `/summarize` uses an explicitly marked deterministic mock over prior ancestors. No model is contacted. Expected output ends with `kind 1111 /summarize -> application-owned mock, ancestors only`.
+Run `npm run example:public`. One `/ping` handler receives DM text (14), notes (1) and comments (1111). The output identifies encrypted and public replies. `/summarize` uses a local mock over earlier messages in the same thread.
 
-All command examples now use `{command, scopes}`; no default command scope or string shorthand remains. Public inbox configuration must list explicit URLs. See [public input](../docs/PUBLIC.md).
+Omitting `scopes` allows all three command kinds. The demo subscribes broadly on its private memory relay to receive commands addressed only in the body. On a live relay, start with [filters for tagged events](../docs/PUBLIC.md#public-listening-and-registration).
 
 ## Delayed work with original events
 

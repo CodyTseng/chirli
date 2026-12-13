@@ -1,6 +1,10 @@
 # Bots you can run and leave online
 
-These programs handle DMs and keep listening until Ctrl+C/SIGTERM. They enable the private inbox with the relay list configured in the environment, inherited from the account announcement, or supplied by the runner defaults. No environment variables are required for a new bot:
+These examples connect to public relays by default and listen for DMs until Ctrl+C or SIGTERM. For a local test use the [offline examples](../README.md).
+
+**Before running**, check your environment and any `.env.chirli`. The runner reuses configured credentials or a saved identity. With a fresh database and no credentials it creates a bot account. Startup updates account announcements and can withdraw commands missing from the selected example. Use a dedicated account. Local storage defaults to plaintext.
+
+From the checkout with Node.js 24+:
 
 ```sh
 npm ci --ignore-scripts
@@ -8,15 +12,15 @@ npm run build
 npm run bot:commands
 ```
 
-`npm run example` starts the same commands bot. On first launch it generates a new identity and saves `.chirli/bot.sqlite.identity.json` with mode 0600. Later launches reuse it. After account metadata publication, command synchronization and inbox startup succeed, a single ready banner shows the public npub, hex pubkey and `nostr:npub…` URI as plain text. Startup failure or cancellation does not print a ready banner or public identity. Private keys are never printed. Message that npub from another PsstPsst/NIP-17 account with `/ping`; the bot replies `pong` once ready. A usable sender 10050 is preferred; if missing, the bot falls back to its own DM relays. Replies use the verified seal's n key or the sender's identity key when n is absent. They skip the sender's 10044 lookup.
+After the ready banner, send `/ping` to the printed npub from another NIP-17 account. Expect `pong`. The runner also prints the public key in hex and as a Nostr URI. `npm run example` starts the same commands bot.
 
 ## Zero-configuration defaults
 
 | Missing setting | Behavior |
 | --- | --- |
-| CHIRLI_NSEC and CHIRLI_BUNKER | Generate/reuse the private identity file next to the database |
+| CHIRLI_NSEC and CHIRLI_BUNKER | Generate or reuse `.chirli/bot.sqlite.identity.json` (mode 0600) beside the default database |
 | CHIRLI_STORAGE_KEY | Plaintext local messages and sessions |
-| CHIRLI_RELAYS | Use role-specific defaults for each unset relay list |
+| CHIRLI_RELAYS | Inherit verified account lists where available, then use [role defaults](#separate-relay-roles) |
 | CHIRLI_DATABASE | .chirli/bot.sqlite |
 | CHIRLI_MODE | Identity-key nip17; both receive protocols accepted |
 | CHIRLI_ALLOWLIST | Accept all authenticated incoming identities; an explicitly empty value denies all |
@@ -93,7 +97,7 @@ Both modes advertise and use the signer’s account key. Keep your existing `CHI
 
 Startup announces 10044 key metadata, 10002 read/write roles, 10050 DM inboxes, 10063 Blossom servers and registered public command definitions (31992). See the [publication targets](../../docs/RELAYS.md#account-announcements). Recovered DMs created since first activation can run handlers once, just like live DMs. Private messages from before the first activation are ignored. Outgoing self copies do not run handlers. An application-owned timer retries pending announcements and exact pending outbox rows every 30 seconds (CHIRLI_OUTBOX_RETRY_MS, minimum 1000). This is not recipient delivery/read confirmation. SIGINT/SIGTERM drain current work and close storage/signer.
 
-If no reply arrives, check the printed identity, allowlist, sender's 10050 inbox list, reachable relays and signer permissions. Only a public key is logged even when startup fails; secrets/message text are not logged. `node dist/examples/live/commands.js --help` describes usage without loading a config or connecting.
+If no reply arrives, check the printed identity, allowlist, sender's 10050 inbox list, reachable relays and signer permissions. The runner prints the public identity only after startup succeeds. It omits private keys and message text from diagnostics. `node dist/examples/live/commands.js --help` describes usage without loading a config or connecting.
 
 Tests start the real bot executables with generated credentials or no signer/storage key, local WebSocket relays and temporary files. They verify actual encrypted DM replies, restart identity/session/history, file permissions, storage-mode mismatch refusal and SIGTERM. Default public relays, real devices and production bunker flows are not tested by that suite. These are small usable applications, not an audited hosting/monitoring service.
 
@@ -111,9 +115,9 @@ If startup exits, diagnostics use its failing phase, such as `[error][startup]`,
 
 ## Separate relay roles
 
-Optional `CHIRLI_DM_RELAYS`, `CHIRLI_READ_RELAYS`, `CHIRLI_WRITE_RELAYS`, `CHIRLI_DISCOVERY_RELAYS` override each role independently (comma-separated URLs). `CHIRLI_RELAYS` is a common-list shorthand for omitted roles. Omitted DM, read, and write settings first use the account’s verified relay announcements. The three defaults above are the DM fallback. The read and write fallback uses the same list as discovery. Default discovery uses `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://relay.ditto.pub/` and `wss://offchain.pub/`, matching PsstPsst's read/write fallback. An explicit empty read or discovery list disables that role. DM and write lists must be nonempty.
+Optional `CHIRLI_DM_RELAYS`, `CHIRLI_READ_RELAYS`, `CHIRLI_WRITE_RELAYS`, `CHIRLI_DISCOVERY_RELAYS` override each role independently (comma-separated URLs). `CHIRLI_RELAYS` is a common-list shorthand for omitted roles. Omitted DM, read, and write settings first use the account’s verified relay announcements. The runner queries the configured write relays for kind 10050 or uses discovery if none are configured. If no inbox announcement exists, it uses and announces the three defaults above. The read and write fallback uses the same list as discovery. Default discovery uses `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://relay.ditto.pub/` and `wss://offchain.pub/`, matching PsstPsst's read/write fallback. An explicit empty read or discovery list disables that role. DM and write lists must be nonempty.
 
-`bot:init` accepts `--dm-relays`, `--read-relays`, `--write-relays`, and `--discovery-relays` (or common `--relays`). It saves the supplied relay options without contacting any relays. Pass `--discovery-relays ""` to disable the extra announcements. Public command declarations include their full metadata/scopes. All Bot command definitions are public. Put unadvertised application behavior in ordinary middleware or Bot.handle instead of registering a command. Publication can partially succeed; it is not atomic or proof of indexing/delivery. See [relay roles and retry](../../docs/RELAYS.md).
+`bot:init` accepts `--dm-relays`, `--read-relays`, `--write-relays`, and `--discovery-relays` (or common `--relays`). It saves the supplied relay options without contacting any relays. Pass `--discovery-relays ""` to disable the extra announcements. Public command declarations include their full metadata/scopes. The live runner publishes every registered definition. In your own application, `announceCommands: false` leaves the entire remote catalog untouched. Publication can partially succeed; it is not atomic or proof of indexing/delivery. See [relay roles and retry](../../docs/RELAYS.md).
 
 Established inbox connections recover transient disconnects silently for up to 30 seconds. A continuously unresolved network outage then emits one warning until recovery; repeated retries do not repeat it. Initial connection failures, disabled reconnect, authentication/subscription rejection, incomplete history, storage and handler failures remain observable. Stop cancels delayed warnings.
 

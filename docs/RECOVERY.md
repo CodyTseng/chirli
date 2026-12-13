@@ -1,6 +1,6 @@
 # Reconnect and history recovery
 
-With `dm: true`, the Bot manages one inbox subscription per configured DM relay. Each reconnects independently and can scan for missed DMs and outgoing self copies. Eligible incoming DMs recovered from a relay use the same middleware and handlers as live delivery, without retrying a previously claimed input.
+With `dm: true`, the Bot manages one inbox subscription per effective DM relay. Each reconnects independently and can scan for missed DMs and outgoing self copies. Eligible incoming DMs recovered from a relay use the same middleware and handlers as live delivery, without retrying a previously claimed input.
 
 ## Defaults and configuration
 
@@ -8,7 +8,6 @@ With `dm: true`, the Bot manages one inbox subscription per configured DM relay.
 const bot = new Bot({
   signer,
   dm: true,
-  dmRelays: ["wss://inbox.example"],
   reconnect: { maxDelayMs: 60_000, jitter: 0.2, stableResetMs: 30_000 },
   recovery: { pageSize: 500, maxPages: 20, overlapSeconds: 176_400 },
 });
@@ -52,7 +51,7 @@ Call `syncHistory()` on a running Bot. It returns one result per DM relay with i
 | `aborted` | The pass was interrupted or its replica was unavailable |
 | `disabled` | Additional recovery paging is disabled |
 
-Concurrent calls share a relay's active pass. Local `bot.dmHistory()` always reports `coverage: 'local-only'` and `complete: false`. Recovery is bounded and requires the keys needed to decrypt each message. See [key retention](KEYS.md#legacy-count-and-expiration).
+Concurrent calls share a relay's active pass. Local `bot.dmHistory()` always reports `coverage: 'local-only'` and `complete: false`. Recovery is bounded and requires the keys needed to decrypt each message. Messages encrypted only to a former separate key cannot be recovered. See [upgrading an existing account](KEYS.md#upgrading-an-existing-account).
 
 ## Startup and retries
 

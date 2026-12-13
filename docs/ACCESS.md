@@ -5,7 +5,7 @@ Register `allowlist` as ordinary middleware to control which authenticated sende
 ```ts
 import { Bot, allowlist } from "chirli";
 
-const bot = new Bot({ signer, dm: true, dmRelays, database: "./chirli.sqlite" });
+const bot = new Bot({ signer, dm: true, database: "./chirli.sqlite" });
 bot.use(allowlist([trustedIdentityPubkey]));
 ```
 
@@ -17,7 +17,21 @@ bot.use(allowlist([trustedIdentityPubkey]));
 
 Use lowercase 64-character hex **account public keys**. Convert an `npub` to hex in your application. For private input, the key is the authenticated author of the seal and decrypted rumor; for public input, it is the verified event author. A giftwrap author, split messaging key or bunker connection key is not an account identity. The helper validates and snapshots its list. Register it before any middleware whose effects should be restricted.
 
-Custom access checks use the same `bot.use(async (ctx, next) => { ... })` API. Read the verified author from `ctx.input.sender` and call `await next()` only if allowed. Use the command's `authorize` option for a single command. Authentication and the atomic ID claim happen before any of these checks.
+Custom access checks use the same `bot.use(async (ctx, next) => { ... })` API. Read the verified author from `ctx.input.sender` and call `await next()` only if allowed. Authentication and the atomic ID claim happen before these checks.
+
+## Restrict one command
+
+Check `ctx.sender` at the start of the handler. For example, given a Set of allowed account keys called `admins`:
+
+```ts
+bot.command({ command: "reset", scopes: ["kind:14"] }, async (ctx) => {
+  if (!admins.has(ctx.sender)) return;
+  ctx.session.clear();
+  await ctx.reply("Session reset.");
+});
+```
+
+The early return skips the reset, reply and fallback. At this point an incoming DM is already in history and any command arguments have passed validation. To prevent storage or usage replies for untrusted senders, filter them in middleware before calling `next()`.
 
 ## What happens to denied messages
 

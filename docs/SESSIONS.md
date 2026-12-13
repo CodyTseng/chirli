@@ -10,7 +10,6 @@ import { Bot } from "chirli";
 const bot = new Bot<{ visits: number }>({
   signer,
   dm: true,
-  dmRelays: ["wss://inbox.example"],
   database: "./bot.sqlite",
 });
 
@@ -90,7 +89,7 @@ const sessionStore: SessionStore<State> = {
   },
 };
 
-const bot = new Bot({ signer, sessionStore, dm: true, dmRelays });
+const bot = new Bot({ signer, sessionStore, dm: true });
 bot.command({ command: "visit", scopes: ["kind:14"] }, async (ctx) => {
   const visits = ((await ctx.session.getItem("visits")) ?? 0) + 1;
   ctx.session.setItem("visits", visits);

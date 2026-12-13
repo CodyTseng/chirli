@@ -1,21 +1,20 @@
 # Public notes, comments and private input
 
-Chirli accepts authenticated kind 14 and kind 15 DMs, verified public notes and comments, and other signed events admitted through custom subscriptions or direct intake. Applications own message processing and authorization.
+A subscription selects events. A command selects which of those events should run its handler. Register both before `start()`. For an offline demonstration, run `npm run example:public` after building.
 
 ## Public listening and registration
 
+This bot listens for notes and comments tagged with its public key. Supply a signer and the relay URLs you want to listen on.
+
 ```ts
-const bot = new Bot({
-  signer,
-  readRelays: ["wss://your-read.example", "wss://your-second-read.example"],
-  publicInbox: {
-    thread: { timeoutMs: 3000, maxEvents: 500, maxLookups: 16, maxDepth: 64 },
-  },
-  writeRelays: ["wss://your-write.example"],
-});
+import { Bot } from "chirli";
+
+const readRelays = ["wss://your-read.example"];
+const bot = new Bot({ signer, readRelays });
 const pubkey = await signer.getPublicKey();
+
 bot.subscribe({
-  relays: ["wss://your-read.example"],
+  relays: readRelays,
   filters: [
     { kinds: [1, 1111], "#p": [pubkey] },
     { kinds: [1111], "#P": [pubkey] },
@@ -30,36 +29,37 @@ bot.command(
 await bot.start();
 ```
 
-Register the command with `bot.command()`; startup publishes its definition when catalog management is enabled. Configure public listening with `subscriptions` or `bot.subscribe()`. For tagged input, use filters such as `{ kinds: [1, 1111], "#p": [pubkey] }` and `{ kinds: [1111], "#P": [pubkey] }`. A body-only qualified command needs a filter that receives it or a call to `bot.dispatch(event)`. The optional `publicInbox.thread` configures thread query limits. With catalog management enabled, startup withdraws definitions omitted from the new command registry. See [subscriptions and direct intake](API.md#subscriptions-and-direct-intake).
+Use `signer.getPublicKey()` to build filters before startup. `bot.pubkey` is available after startup. The same relay list serves two purposes here. `subscribe()` opens the listener, while `readRelays` sets the advertised read list and thread lookup destinations.
 
-Omitting `scopes` publishes `kind:14`, `kind:1` and `kind:1111`. An explicit list replaces the defaults and must contain at least one supported kind. Kind 15 files go through middleware and `handle()`. Duplicate or unsupported kind scopes are rejected. Same-type scopes are alternatives; different scope types combine. Scope checks use the authenticated rumor/public event and actual source relay, never configured-relay membership as proof of provenance. Registration/publication and routing use the same scopes.
+### Will a public command run?
 
-Public invocation must start at content index zero. Either `/ping@npub...` or `/ping@nostr:npub...` explicitly selects the bot without requiring a `p` tag. An unqualified `/ping` runs as a command only when the distinct lowercase `p` targets consist solely of this bot. A conflicting qualifier prevents command execution even with the bot's `p` tag. These stricter public targeting rules are Chirli policy. NIP-CD itself permits multiple executors to match an unqualified invocation.
+Assume a fresh, valid live event and the filters above. A command must begin at the start of the content.
 
-Signatures, structural references and any subscription filter are checked before the SDK atomically claims the signed event ID. Access middleware runs after the claim and receives a detached copy of the verified input. Commands can additionally use `authorize`.
+| Content | Tags | Result |
+| --- | --- | --- |
+| `/ping` | The bot is the only distinct lowercase `p` target | Replies `pong` publicly |
+| `/ping` | Lowercase `p` targets include the bot and someone else | Received, but no unambiguous command target |
+| `/ping` | A comment with only the bot's uppercase `P` as a target | Received, but the command needs a lowercase `p` or a qualifier |
+| `/ping@npub…` naming the bot | No matching tag | Outside these filters. Can run via `dispatch()` or a wider subscription |
+| `/ping@npub…` naming another bot | Lowercase `p` includes this bot | Received, but the qualifier selects the other bot |
+
+Use the full npub in actual messages. `/ping@nostr:npub…` also works. A qualifier selects the executor independently of `p` tags. These targeting rules are Chirli policy. Unmatched input can reach a fallback if you register one.
+
+Omitting `scopes` allows DM text (14), notes (1) and comments (1111). An explicit list replaces the defaults. [Additional scope checks](NIP-CD.md#scope-rules) use verified input and actual relay provenance. [Publishing a definition](NIP-CD.md#automatic-startup-reconciliation) neither opens a listener nor grants permission. For access control use [middleware or a check in the handler](ACCESS.md).
 
 ## Handle tagged public events
 
-An event with a lowercase `p` tag matching the bot's public key can reach `handle()` even if no commands are registered. The tag may come from a mention, a direct reply or the surrounding thread. The SDK treats these alike. An application that requires a direct mention can filter the event body or thread in middleware or `handle()`.
+An event with a lowercase `p` tag matching the bot's public key can reach `handle()` even if no commands are registered. The tag may come from a mention, a direct reply or the surrounding thread. The SDK treats these alike. For a direct mention, check the body or thread. Add this fallback to the bot above before `await bot.start()`.
 
 ```ts
-const bot = new Bot({
-  signer,
-  readRelays,
-});
-bot.subscribe({
-  relays: readRelays,
-  filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
-});
 bot.handle(async (ctx) => {
-  if (ctx.input.kind === 1) {
+  if (ctx.input.kind === 1 && ctx.input.text === "hello") {
     await ctx.reply("Thanks for the message.");
   }
 });
-await bot.start();
 ```
 
-This example responds to kind 1 notes. A public reply from Chirli is itself a kind 1111 comment and can carry the other bot's `p` tag. Replying unconditionally to tagged comments can make bots reply to each other indefinitely. Applications can still inspect tagged kind 1111 comments and decide when to reply.
+This fallback replies only to kind 1 notes with the exact text `hello`. A public reply from Chirli is itself a kind 1111 comment and can carry the other bot's `p` tag. Replying unconditionally to tagged comments can make bots reply to each other indefinitely. Applications can still inspect tagged kind 1111 comments and decide when to reply.
 
 Tagged events pass through the same middleware as public commands. A matching command takes precedence. Otherwise, `handle()` receives the event. Public history is claimed without dispatch.
 
@@ -100,11 +100,11 @@ No history is sent anywhere automatically. `applicationProcessor` belongs to you
 
 - DMs use up to ten local 100-message pages from the current private conversation. Coverage is `local-conversation`, always `complete:false`/`local-only`; there is no relay archive claim. Equal-second entries use the local history ordering.
 - Public input batches its known root: the root event, kind 1 `#e` and kind 1111 `#E`, plus coordinate `#a`/`#A` variants where applicable. Only the current ancestor path is selected, never siblings or descendants. Legacy marked and positional references are supported; marked mentions and embedded NIP-19 quotes are excluded from positional topology. Missing ancestors use bounded targeted lookups. Modern address parents with an exact event ID resolve that version.
-- Missing ancestors, inconsistent roots, timeouts, query windows, cycles and entry/size/depth/lookup bounds produce incomplete results with a reason. Defaults: 3000 ms total, 500 verified events, 16 queries, 64 ancestor steps. The total timer returns without waiting for an unresponsive custom query; the Transport interface cannot abort acquired queries. Built-in transport operations retain their own finite budgets and are closed with owned resources. A complete ancestor chain means those signed references resolved within the window, not complete relay history or global availability.
+- Missing ancestors, inconsistent roots, timeouts, query windows, cycles and entry/size/depth/lookup bounds produce incomplete results with a reason. Set `publicInbox.thread` to change the defaults of `timeoutMs: 3000`, `maxEvents: 500`, `maxLookups: 16` and `maxDepth: 64`. The total timer returns without waiting for an unresponsive custom query; the Transport interface cannot abort acquired queries. Built-in transport operations retain their own finite budgets and are closed with owned resources. A complete ancestor chain means those signed references resolved within the window, not complete relay history or global availability.
 
 ## Claims and outgoing retries
 
-The internal SQLite store claims eligible public IDs before middleware. Public input bodies, relay provenance and pending/failed callback work are not retained; the private `MessageStorage` is not involved. Eligible historical IDs are also claimed without running commands. Offline-gap commands received as history are not executed later as live duplicates.
+The internal SQLite store claims eligible public IDs before middleware. Public input bodies, relay provenance and pending/failed callback work are not retained; the private `MessageStorage` is not involved. Initial historical IDs are also claimed without running commands. See [the local read window](RELAYS.md#relays-that-omit-eose) for how the built-in transport identifies newer events when the relay omits its end-of-history signal. Offline-gap commands received as history are not executed later as live duplicates.
 
 Live attempts are serial per declared public root, and different roots can proceed concurrently. Returning early, failure or restart does not reopen a claim. A crash can interrupt an attempt or occur before its callback starts. Public replies and reactions use an independent outbox: after signing they are stored before publication, and `flushOutbox()` and reconnect retry the same signed event ID. At least one configured write or authenticated source relay must acknowledge a reply before it leaves the outbox. Additional recipient read relays are attempted in parallel on a best-effort basis. Applications own any durable business jobs and idempotency.
 
@@ -117,5 +117,3 @@ References: [NIP-22](https://nips.nostr.com/22), [NIP-CD draft](https://github.c
 ## Application-owned delayed replies
 
 Retain `ctx.input.event` to call `bot.reply(event,text)`, `bot.react(event,reaction?)` or `bot.thread(event,options)` after the handler finishes. Keep the full signed public event, not its ID. The SDK stores no incoming public body. Reverification is mandatory. A delayed reply uses configured write relays and the read relays of its tagged users. A delayed reaction uses configured write relays. An immediate handler action can also use its configured source relay. DM calls require the matching authenticated incoming record in the same account/mode store and protect the retained plaintext event. See [the shared API and offline example](API.md#replies-and-context-after-a-handler).
-
-Verified events admitted by a configured subscription or by `dispatch()` enter middleware before command routing. A matching command must satisfy the targeting and scope rules before NIP-CD argument decoding and Zod validation. Events without a matching command can reach `handle()`. Historical and repeated events never run validation or error callbacks. An args-dependent authorize callback suppresses malformed-input error callbacks because no valid arguments exist to authorize a response. See [Zod arguments](API.md#zod-command-arguments).

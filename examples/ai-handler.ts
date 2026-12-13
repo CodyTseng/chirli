@@ -43,7 +43,7 @@ async function main(processor: TextProcessor) {
     await ctx.reply(response);
   });
   bot.catch(() => {
-    /* SDK keeps failed inbox work retryable; demo support surfaces failure. */
+    /* Demo support reports the failure. Chirli does not replay the handler. */
   });
   try {
     await demo.start();

@@ -6,10 +6,13 @@ Kind **10992** is a user’s installed-command list. Chirli neither publishes it
 
 ## Register the complete set before starting
 
+Supply a `signer` and a Set of trusted account keys (`allowedSenders`). The example publishes both definitions. Anyone can request `/ping` by DM. Only listed senders can run `/sum 2 3`.
+
 ```ts
+import { Bot } from "chirli";
 import { z } from "zod";
 
-const bot = new Bot({ signer, dm: true, dmRelays });
+const bot = new Bot({ signer, dm: true });
 bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
   await ctx.reply("pong");
 });
@@ -25,14 +28,14 @@ bot.command(
     }),
   },
   async (ctx, { left, right }) => {
+    if (!allowedSenders.has(ctx.sender)) return;
     await ctx.reply(String(left + right));
   },
-  { authorize: (ctx) => allowedSenders.has(ctx.sender) },
 );
 await bot.start();
 ```
 
-Each `bot.command(definition, handler)` call registers one definition. `await bot.start()` publishes the registered definitions on `writeRelays` when catalog management is enabled (the default). The `authorize` callback controls execution. Register the complete command set before startup. Use one registry owner per account so different processes do not withdraw each other's commands.
+Each `bot.command(definition, handler)` call registers one definition. Put `title` and `description` in the definition. `await bot.start()` publishes the registered definitions on `writeRelays` when catalog management is enabled (the default). The `/sum` handler checks the sender before replying. For checks before argument validation, use [middleware](ACCESS.md). Register the complete command set before startup. Use one registry owner per account so different processes do not withdraw each other's commands.
 
 ## Automatic startup reconciliation
 
@@ -42,7 +45,7 @@ When catalog management is enabled, startup reconciles commands before opening b
 2. Compares that snapshot with the complete local registry, keeps unchanged definitions and publishes missing/changed definitions.
 3. Publishes NIP-09 kind 5 coordinate withdrawals for definitions present remotely but absent locally, plus explicit removals and durable pending withdrawals.
 
-No separate executor-list event is published. An empty registry on the catalog owner withdraws observed remote definitions. Command registration and running additions synchronize automatically on that owner. Set `announceCommands: false` on other instances to leave the catalog intact. They can still run local commands, while startup and announcement retries skip command synchronization. `syncCommands()` rejects on those instances.
+No separate executor-list event is published. An empty registry on the catalog owner withdraws observed remote definitions. Command registration and running additions synchronize automatically on that owner. Set `announceCommands: false` on other instances to leave the catalog intact. They can still run local commands, while startup and announcement retries skip command synchronization.
 
 Catalog reconciliation requires successful reads and any necessary writes on every configured write relay. A failed or detectably incomplete scan blocks reconciliation. A relay may silently cap or omit results, so a completed bounded scan is not proof of globally complete history. Local confirmed cache entries alone never establish fresh remote presence or cause repeated withdrawals after a relay removes the event. Durable pending definitions/withdrawals are distinct from confirmed cache and retain their exact event IDs on retry.
 
@@ -54,13 +57,11 @@ Relays commonly remove the targeted definition after accepting kind 5. Reconcili
 bot.command({ command: "help", scopes: ["kind:14"] }, async (ctx) => {
   await ctx.reply("Available commands…");
 });
-// Optional: await the automatic background synchronization before reading a snapshot.
-await bot.syncCommands();
 ```
 
-The published `d` is always the command name in `bot.command()`. Custom `id` arguments, even those matching the command name, are rejected. To remove a command, omit it from the next complete startup registry and restart with the same account and relays. A rename is removal of the old command plus registration of a new command at a different coordinate. If publication fails, `flushAnnouncements()` or `syncCommands()` can optionally await/retry the same automatic process.
+The published `d` is always the command name in `bot.command()`. Custom `id` arguments, even those matching the command name, are rejected. To remove a command, omit it from the next complete startup registry and restart with the same account and relays. A rename is removal of the old command plus registration of a new command at a different coordinate. Commands added while the Bot is running synchronize in the background.
 
-`syncCommands()` returns added, updated and removed identifiers only; it is an optional wait/retry helper. Closing the Bot preserves public definitions and pending publication operations for restart, not pending handler work.
+If you need to wait for outstanding changes before reading a snapshot, call `await bot.flushAnnouncements()`. This also retries pending announcements after a failure. Closing the Bot preserves pending publications for restart. Incoming handlers are never replayed.
 
 ## Discovery
 
@@ -88,7 +89,7 @@ The qualifier is optional. Both `@npub` and `@nostr:npub` target the executor's 
 - Registration uses one object form with optional scopes. To accept trailing text, declare an optional terminal `text` argument.
 - A full definition supports positional `pubkey`, `event`, `address`, `relay`, `number`, `bool`, `enum`, `word` and `text` arguments. Numbers are parsed as `bigint`.
 - A terminal `text` argument removes one separator and preserves the rest, including leading spaces and newlines.
-- The first matching command owns the route. An unknown trigger, unselected target or scope mismatch can fall through to the DM `handle()`. Recognized, correctly targeted/scoped commands with invalid arguments never fall through. An authorization denial on the matched command stops routing.
+- The first matching command owns the route. An unknown trigger, unselected target or scope mismatch can reach `handle()` for either private or public input. Recognized, correctly targeted/scoped commands with invalid arguments never fall through. Returning early from the handler also ends routing.
 
 ## Scope rules
 
@@ -101,7 +102,7 @@ Bot publishes `kind:14`, `kind:1` and `kind:1111` by default. An explicit `scope
 | `tag:<name>` | A nonempty value for that tag in the authenticated DM rumor or public event |
 | `tag:<name>:<value>` | An exact tag value in the authenticated DM rumor or public event |
 
-Scopes of the same type are alternatives. Different types must all match. Tag scopes are grouped by tag name. A configured relay alone does not establish message provenance. Bot rejects unsupported kind scopes. Public input additionally requires explicit inbox relays and an unambiguous target; see [PUBLIC.md](PUBLIC.md).
+Scopes of the same type are alternatives. Different types must all match. Tag scopes are grouped by tag name. A configured relay alone does not establish message provenance. Bot rejects unsupported kind scopes. For public commands, receive the event via a subscription or `dispatch()` and [target the Bot unambiguously](PUBLIC.md#public-listening-and-registration). A direct dispatch has no source relay and cannot match a relay scope.
 
 ## Upgrade behavior
 

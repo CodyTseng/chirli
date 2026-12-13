@@ -1,30 +1,54 @@
 # Build your first bot
 
-Run the included bot, add a command and keep state between messages. Then use the same SDK in your own application.
+Write and test a DM command locally. Then move the same handler into an application. You need Node.js 24+ and the [Chirli checkout](https://github.com/CodyTseng/chirli).
 
-## 1. Run the existing bot
+## 1. Send a test message offline
 
-Use Node.js 24+ and run these commands from the GitHub checkout.
+Run `npm ci --ignore-scripts` in the repository root. Create `examples/first-bot.ts` with this code:
 
-```sh
-npm ci --ignore-scripts
-npm run build
-npm run bot:commands
+```ts
+import { createDemo } from "./_support.js";
+
+const demo = createDemo<{ visits: number }>();
+const bot = demo.service;
+
+bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
+  await ctx.reply("pong");
+});
+
+bot.handle(async (ctx) => {
+  await ctx.reply("Try /ping");
+});
+
+try {
+  await demo.start();
+  console.log(await demo.request("/ping"));
+  console.log(await demo.request("hello"));
+} finally {
+  await demo.close();
+}
 ```
 
-Wait for the ready banner. Send `/ping` to its printed npub from another Nostr account. Press Ctrl+C to stop.
+Build and run from the repository root. Repeat these two commands after each edit.
 
-On first launch the runner creates credentials beside `.chirli/bot.sqlite`. Later launches reuse them and the database. Local storage is plaintext unless a storage key is configured. The live setup guide covers existing nsec keys, bunker and custom relays. [Live setup](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md)
+```sh
+npm run build
+node dist/examples/first-bot.js
+```
+
+You should see `pong` followed by `Try /ping`. The first input matches the command. The second reaches the fallback.
+
+[`createDemo`](https://github.com/CodyTseng/chirli/blob/main/examples/_support.ts) is a checkout-only helper. It provides two disposable accounts and an in-memory relay. `demo.start()` starts both Bots, and `demo.request(text)` sends a real encrypted DM and expects exactly one reply. Your application will create its own `Bot` instead.
 
 ## 2. Add a command
 
-Add this import at the top of `examples/live/commands.ts`:
+Add this import at the top of the file:
 
 ```ts
 import { npubEncode } from "nostr-tools/nip19";
 ```
 
-Register the command inside the existing `runLive` callback:
+Insert the handler before the `try` block:
 
 ```ts
 bot.command({ command: "hello", scopes: ["kind:14"] }, async (ctx) => {
@@ -32,34 +56,28 @@ bot.command({ command: "hello", scopes: ["kind:14"] }, async (ctx) => {
 });
 ```
 
-Rebuild and restart:
-
-```sh
-npm run build
-npm run bot:commands
-```
-
-Send `/hello` to get a greeting with a `nostr:npub1…` mention. Clients that support inline mentions can display it as the sender's profile name. See [NIP-27](https://github.com/nostr-protocol/nips/blob/master/27.md).
-
-The `runLive` helper calls your registration callback before it starts the Bot. Startup publishes the command definitions registered by that callback, then the helper prints readiness and handles shutdown. [Example runtime](https://github.com/CodyTseng/chirli/blob/main/examples/live/runtime.ts)
+Change `demo.request("hello")` to `demo.request("/hello")`. Run again. The greeting includes the sender's public identity. The command name in code has no slash. The message must include it.
 
 ### Validate command parameters with Zod
 
-The existing live commands example already imports z from zod; keep that import once. Add only these imports:
+Add these imports at the top of the file.
 
 ```ts
 import { InvalidArgsError } from "chirli";
 import { randomInt } from "node:crypto";
+import { bigint, object } from "zod";
 ```
 
-Inside the existing runLive callback, register shared error handling before the command:
+Add the following before the `try` block. Middleware runs before command routing even if you register it after a command.
 
 ```ts
 bot.use(async (ctx, next) => {
   try {
     await next();
   } catch (error) {
-    if (!(error instanceof InvalidArgsError)) throw error;
+    if (!(error instanceof InvalidArgsError) || error.command !== "roll") {
+      throw error;
+    }
     await ctx.reply("Usage: /roll <1..20>");
   }
 });
@@ -68,115 +86,75 @@ bot.command(
   {
     command: "roll",
     scopes: ["kind:14"],
-    args: z.object({
-      sides: z.bigint().min(1n).max(20n).meta({ label: "Sides" }),
-    }),
+    args: object({ sides: bigint().min(1n).max(20n) }),
   },
-  async (ctx, args) => {
-    // Both entry points contain the same validated output.
-    const rolled = randomInt(1, Number(ctx.args.sides) + 1);
-    await ctx.reply(`Rolled ${rolled} on a ${args.sides}-sided die.`);
+  async (ctx, { sides }) => {
+    const rolled = randomInt(1, Number(sides) + 1);
+    await ctx.reply(`Rolled ${rolled} on a ${sides}-sided die.`);
   },
 );
 ```
 
-Rebuild and restart, then send `/roll 6`: the reply is `Rolled N on a 6-sided die.`, with N in 1..6. `/roll`, `/roll invalid` and `/roll 21` each produce `Usage: /roll <1..20>` from the shared middleware, never the command handler. Arguments are decoded by NIP-CD before Zod runs; number tokens produce bigint. No response or retry is added when no error handler is configured. Plain fallback does not receive invalid arguments for a recognized, correctly targeted/scoped command.
+Try each input by changing the last `demo.request(...)` call.
 
-Only command handlers have typed ctx.args; middleware uses the ordinary context before validation and sees no args after next returns. Use `.meta({nipcdType:'text'})` for a final free-text string; plain strings are words. See [schema support](API.md#zod-command-arguments) for optional/address fields and unsupported transforms. To run these valid/invalid examples without any external connection, build and run `npm run example:commands`; its /roll handler uses the same schema and middleware.
+| Input | Expected reply |
+| --- | --- |
+| `/roll 6` | A roll between 1 and 6 |
+| `/roll`, `/roll invalid` or `/roll 21` | `Usage: /roll <1..20>` |
+| `roll 6` | `Try /ping` |
 
-For commands with args-dependent authorize, invalid input is silently terminated: an invalid request cannot authorize a usage reply. A validator exception before authorization bypasses reply-capable middleware/catch observers and reaches operational `onError` without a second processing attempt.
+Chirli decodes unsigned integers as `bigint` before validation. A matched command with invalid arguments skips both its handler and the fallback. The middleware above supplies the usage reply. For a restricted bot, [check the sender](ACCESS.md) before sending usage replies. [Argument rules](API.md#zod-command-arguments)
 
 ## 3. Persist conversation state
 
-Use the conversation’s key-value storage through `ctx.session`. The handler supplies the default when a key is missing.
+The `visits` type in step 1 describes the session. Register this command before the `try` block:
 
 ```ts
-const bot = new Bot<{ visits: number }>({
-  signer,
-  dm: true,
-  dmRelays: ["wss://inbox.example"],
-  database: "./chirli.sqlite",
-});
-
 bot.command({ command: "visit", scopes: ["kind:14"] }, async (ctx) => {
   const visits = ((await ctx.session.getItem("visits")) ?? 0) + 1;
   ctx.session.setItem("visits", visits);
   await ctx.reply(`Visit ${visits}`);
 });
-
-await bot.start();
 ```
 
-Send `/visit` twice, restart with the same account and database, then send it again. The count continues because the default session backend uses SQLite.
-
-Call `ctx.session.removeItem(key)` to delete one value or `ctx.session.clear()` to reset the current conversation. Writes and deletions are saved after successful processing. A failed handler discards its changes. See [conversation sessions](SESSIONS.md) for a complete custom `sessionStore` example.
-
-## 4. Choose durable work and error handling
-
-Register a handler for messages with no matching command:
+Replace the two `console.log` calls with:
 
 ```ts
-bot.handle(async (ctx) => {
-  await ctx.reply("Message received");
-});
+console.log(await demo.request("/visit"));
+console.log(await demo.request("/visit"));
 ```
 
-Use `bot.use()` for shared middleware before routing. Count inputs or measure the downstream chain in your own middleware.
+You should see `Visit 1` and `Visit 2`. A fresh run starts over because the demo lives in memory. For a close-and-reopen example, run `npm run example:storage`.
 
-```ts
-bot.catch((error, ctx) => {
-  // Observe the failure using your application's sanitized diagnostics.
-});
-```
+Session changes commit when processing succeeds. An uncaught handler error discards them. Each DM conversation has separate state. [Sessions and custom storage](SESSIONS.md)
 
-`Bot.catch()` observes session, middleware and business errors. No callback is retried by the SDK; the input ID stays claimed. Framework `InvalidArgsError` never reaches the business handler or plain fallback and is silent unless middleware or `bot.catch` handles it. For business work that must be retried, persist your own job using the input ID. For an already queued outgoing message, use `bot.flushOutbox()` to retry delivery of the same signed event.
+## 4. Move the handlers into an application
 
-See the [event processing flow](API.md#event-processing-flow) for what stops before routing and what can be retried. Handlers are serial per conversation. Calling `idle()`, `stop()` or `close()` from a handler would wait on itself and is rejected. Use `requestStop()` to request shutdown and drain from outside the handler.
+Choose one of the two paths below. Use a dedicated account. Startup publishes the registered definitions by default and can withdraw missing commands. [Command ownership](NIP-CD.md#automatic-startup-reconciliation)
 
-## 5. Understand public command synchronization
+### Use the live example
 
-By default, the Bot makes its registered commands public on the configured write relays and synchronizes them during startup. Register the complete command set on the catalog owner; definitions absent locally are withdrawn. Use `announceCommands: false` for an instance that should run local commands without managing the public catalog.
+1. Open `examples/live/commands.ts`. Add the `import` statements from step 2 **at the top of the file**, alongside the existing imports.
+2. Inside the `runLive` callback, add only the new `bot.use(...)` and `bot.command(...)` calls. Keep the existing `/ping` and fallback. The runner handles startup and shutdown.
+3. For `/visit`, change `runLive(` to `runLive<{ visits: number }>(` and add the step 3 command in the same callback.
 
-- To remove a command, omit it from the complete registry and restart with the same account/relays; startup publishes the withdrawal. Runtime additions remain supported.
-- Declare a typed argument schema in `command()` for typed arguments. Registration accepts an `authorize` callback.
-- Register `bot.use(allowlist(pubkeys))` first to authorize live senders before later middleware and handlers.
-- Use `discoverCommands()` to inspect metadata; discovery never installs handlers.
+Run `npm run build`. Before going online, check the [credentials and relay settings](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md). Then run `npm run bot:commands` and send a fresh DM to the printed npub. Reuse the same account, database, mode and storage key to keep the count across restarts.
 
-Register each command with `bot.command(definition, handler)`. With catalog management enabled, startup publishes the registered definitions as kind `31992`, with `d` derived from the command name. Withdrawals use kind `5`; user-installed kind `10992` lists are untouched. See [commands](NIP-CD.md) for the complete contract.
+### Use your own application
 
-## 6. Move into your own application
+Start with the [standalone bot](../README.md#build-your-own-bot). Install `zod@4` for `/roll` and `nostr-tools` for `/hello` as direct dependencies. Add the step 2 imports at the top of the file and the new registrations before `await bot.start()`. Keep just one `ping` and one `handle()`. In TypeScript, use `new Bot<{ visits: number }>(...)` for the same session type.
 
-Create a verified release tarball from this checkout.
+### Install this checkout
 
-```sh
-npm run pack:release
-```
+Run `npm run pack:release` in the Chirli repository. It builds and checks a local `chirli-<version>.tgz` without publishing it. From your application directory run `npm install /absolute/path/to/chirli-<version>.tgz`, substituting the actual path and filename. Import from `"chirli"`. The package excludes the demo helpers.
 
-Install the resulting tarball in your ESM application, for example `npm install /absolute/path/to/chirli/chirli-0.1.0.tgz`. Import from `chirli`, without internal source paths.
+## Troubleshooting
 
-Construct the Bot, register handlers and await startup:
-
-```ts
-import { Bot, nsecSigner } from "chirli";
-
-const signer = nsecSigner(nsecFromYourSecretManager);
-const bot = new Bot({
-  signer,
-  dm: true,
-  dmRelays: ["wss://inbox.example"],
-  database: "./chirli.sqlite",
-});
-
-bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
-  await ctx.reply("pong", { replyTo: ctx.input.id });
-});
-
-await bot.start();
-console.log(bot.pubkey);
-```
-
-Use `bunkerSigner(uri, { clientSecret })` through the same interface when signing remotely. Keep the NIP-46 client key for subsequent runs. Register handlers, then await `bot.start()` before displaying the public identity.
-
-On shutdown, stop application timers and await their work, close the Bot, then close injected resources. Bot closes only its internally created transport/storage; signers and other injected resources remain yours.
-
-The live runner shows the complete application lifecycle. The offline walkthroughs illustrate individual APIs. [Live runner](https://github.com/CodyTseng/chirli/blob/main/examples/live/runtime.ts) · [Examples](https://github.com/CodyTseng/chirli/blob/main/examples/README.md)
+| Symptom | Check first |
+| --- | --- |
+| Startup fails before the ready message | Check the signer and relay settings. By default [command sync](NIP-CD.md#automatic-startup-reconciliation) needs every write relay. |
+| No DM arrives | Set `dm: true`. Check the [relay list](RELAYS.md) and send a new DM after startup. [Earlier messages](RECOVERY.md#live-messages-and-recovered-history) may predate activation. |
+| A public command never runs | Check the [subscription, target and scopes](PUBLIC.md#public-listening-and-registration). A `readRelays` list alone opens no listener. |
+| `dispatch()` returns `"queued"` but work is unfinished | Call `await bot.idle()` outside handlers to drain queued work. Check middleware and [error callbacks](API.md#processing-and-observations). |
+| A repeated event does nothing | Its ID may already be claimed, even after a failure. Send a fresh event to test again. Persist your own job for business retries. |
+| A send returns `"pending"` | Call `await bot.flushOutbox()` to retry the original signed message. Calling `send()` again creates a new one. |

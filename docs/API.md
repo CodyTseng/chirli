@@ -1,6 +1,17 @@
 # Public API
 
-Chirli is an ESM-only Node.js 24+ package. Import from `chirli`; internal source subpaths are not package exports. Start with the [tutorial](TUTORIAL.md) for an application walkthrough.
+Use Node.js 24+ and ESM. Import SDK values and types from `"chirli"`. Start with the [offline tutorial](TUTORIAL.md) or the [standalone DM bot](../README.md#build-your-own-bot).
+
+| Task | Entry points |
+| --- | --- |
+| Start or stop | [`new Bot(options)`](#configuration) · [`start`, `idle`, `stop`, `close`](#lifecycle) |
+| Receive an event | [`dm`, `subscribe`, `dispatch`](#subscriptions-and-direct-intake) · [Processing order](#event-processing-flow) |
+| Route input | [`bot.use`, `bot.command`, `bot.handle`](#routing-methods) · [Zod arguments](#zod-command-arguments) |
+| Restrict access | [Built-in middleware](#sender-authorization) · [Check one command](ACCESS.md#restrict-one-command) |
+| Respond | [Handler context](#handler-context) · [Files](#reply-with-a-private-or-public-file) · [Delayed actions](#replies-and-context-after-a-handler) |
+| Send without a trigger | [`send`](#sending-and-history) · [`sendFile`](#send-a-private-file) · [`publishEvent`](#publish-events-and-public-posts) |
+| Inspect state | [`dmHistory`](#local-history) · [Messages and sessions](#private-history-inspection-and-sessions) · [Errors](#processing-and-observations) |
+| Manage announcements | [Profile](#account-profile) · [Command definitions](#public-commands) · [Relay lists](RELAYS.md#account-announcements) |
 
 ## Construction
 
@@ -11,7 +22,6 @@ const signer = nsecSigner(nsecFromYourSecretManager);
 const bot = new Bot({
   signer,
   dm: true,
-  dmRelays: ["wss://inbox.example"],
   database: "./chirli.sqlite",
 });
 bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
@@ -21,7 +31,9 @@ await bot.start();
 console.log(bot.pubkey);
 ```
 
-Register each command with `bot.command(definition, handler)` before calling `start()`. With `announceCommands: true` (the default), startup publishes the registered command definitions on `writeRelays`. `start()` also resolves and caches the signer's public key, opens storage, publishes discovery information and starts receiving messages. Read `bot.pubkey` after startup. `bot.mode` reports the selected protocol mode, with `nip17` as the default. The application owns injected resources. Close the Bot before closing its signer, transport or message backend.
+Supply a signer and choose inputs. Register handlers before starting. `bot.mode` defaults to `"nip17"`. Read `bot.pubkey` after startup. On shutdown, close the Bot before its injected resources.
+
+**Shared account?** Startup treats your registered commands as the complete public catalog by default. Even an empty registry can withdraw existing definitions. Set `announceCommands: false` on instances that should leave the catalog alone. Other [account announcements](RELAYS.md#account-announcements) still run.
 
 ## Configuration
 
@@ -34,9 +46,9 @@ Register each command with `bot.command(definition, handler)` before calling `st
 | `storageKey` | Optional 32-byte local encryption key; omission selects tagged plaintext |
 | `transport` | Injected `Transport`; exclusive with `transportOptions` |
 | `transportOptions` | Default WebSocket timeouts and query concurrency |
-| `relays` | Nonempty shorthand for each omitted relay role |
-| `dm` | Enable automatic DM reception. Defaults to false. Use `true` for fixed inbox relays or `"inherit"` to prefer the verified account announcement. Both require `dmRelays`. |
-| `dmRelays` | Inbox and delivery fallback. A nonempty list of WebSocket URLs. |
+| `relays` | Shared fallback for relay roles. Setting it alone does not enable DM reception. |
+| `dm` | Boolean, off by default. Set `true` to receive DMs and recover missed messages. |
+| `dmRelays` | Optional nonempty list of inbox WebSocket URLs. Overrides the shared `relays` setting and the account’s published inbox. |
 | `readRelays` | Thread lookups and the advertised NIP-65 read list |
 | `subscriptions` | Custom event subscriptions as a list of `{ relays, filters }`. Defaults to an empty list. |
 | `writeRelays` | Public metadata/command role; nonempty |
@@ -44,7 +56,7 @@ Register each command with `bot.command(definition, handler)` before calling `st
 | `profile` | Optional public account fields: `name`, `bio`, `lightningAddress` |
 | `discoveryRelays` | Find peers' NIP-65 relay lists and distribute public account announcements; `[]` omits this role |
 | `publicInbox` | Optional `thread` settings for public thread lookups. See [public input](PUBLIC.md). |
-| `blossomServers` | Ordered upload servers; defaults to `https://blossom.jumble.social/`; `[]` disables file uploads |
+| `blossomServers` | Ordered upload servers. Inherits the account list, then falls back to `DEFAULT_BLOSSOM_SERVERS`. Use `[]` to disable uploads |
 | `blossomDownloadOrigins` | Additional trusted HTTPS origins for uploaded blob URLs and incoming attachment downloads |
 | `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `psstpsst.sqlite.attachments` for an in-memory database |
 | `mode` | `nip17` (default) or `nip4e`. Both use the identity public key. The mode selects the self-copy format and local storage namespace. |
@@ -53,7 +65,7 @@ Register each command with `bot.command(definition, handler)` before calling `st
 | `historyLimit` | Initial per-relay giftwrap request limit; default 500 |
 | `metadataCache` | Peer cache settings or false; see [relays](RELAYS.md) |
 
-Omitted relay roles can inherit the verified account announcements. Built-in defaults fill roles with no usable announcement, and the `relays` shorthand explicitly supplies each omitted role. The account, mode and storage codec are fixed for a Bot's lifetime. Use a fresh database for this storage format; earlier pre-release databases are not migrated. Preserve credentials, this database and any storage key across restarts.
+See [relay roles](RELAYS.md) for defaults and account inheritance. The account, mode and storage codec are fixed for a Bot's lifetime. Use a fresh database for this storage format; earlier pre-release databases are not migrated. Preserve credentials, this database and any storage key across restarts.
 
 ### Account profile
 
@@ -85,7 +97,7 @@ The live examples accept `CHIRLI_PROFILE_NAME`, `CHIRLI_PROFILE_BIO`, and `CHIRL
 | `stop()` | Cancel subscriptions/timers/recovery and drain current work; Bot stays reusable |
 | `close()` | Stop and release internally owned resources; idempotent |
 | `syncHistory()` | Scan the active DM subscriptions' bounded recovery windows |
-| `flushAnnouncements()` | Retry pending account metadata and dirty/pending command state |
+| `flushAnnouncements()` | Retry pending account metadata and command changes. [Account list retries](RELAYS.md#account-announcements) pause after an incomplete startup lookup. |
 | `flushOutbox()` | Retry persisted message bundles; aggregate failures after attempting the snapshot |
 
 `start()` does not render or return the identity. After it completes, `bot.pubkey` is the bot account’s 64-character lowercase hex public key. Applications can display it as text or derive a link or QR payload:
@@ -97,7 +109,7 @@ await bot.start();
 const uri = `nostr:${npubEncode(bot.pubkey)}`;
 ```
 
-Concurrent start calls share readiness/failure; a start during stop waits for teardown. Startup waits for at least one relay to be ready for each configured filter with relay destinations. Command reconciliation requires every write relay. Other replicas can continue recovering. History scans may report incomplete coverage without failing startup. Start does not await every business handler.
+Concurrent start calls share readiness/failure; a start during stop waits for teardown. Startup waits for at least one relay to be ready for each configured filter with relay destinations. When enabled, command reconciliation requires every write relay. Other replicas can continue recovering. History scans may report incomplete coverage without failing startup. Start does not await every business handler.
 
 `idle()` is not a remote synchronization or delivery barrier. `idle()`, `stop()` and `close()` reject inside message handlers because they would wait on themselves. Use `requestStop()` there, then drain outside the handler. Once stopping begins, `bot.dispatch()` rejects new events before claiming their IDs. Work already queued for processing can finish; inputs still being decrypted are not admitted after stop.
 
@@ -106,32 +118,44 @@ Await application-owned sends and stop/await application timers before closing B
 ## Event processing flow
 
 1. **Verify.** For a DM, unwrap the envelope and verify its signatures, canonical rumor ID, sender and recipient, then check its authenticated timestamp against first activation. For other signed events, verify the event and any note or comment thread structure. Relay inputs must also match the filter for the actual source relay. Direct intake skips the subscription filters. Invalid or ineligible input stops here before claims or middleware.
-2. **Claim.** Atomically insert the canonical ID in the account/mode's SQLite store: the inner rumor ID for a DM, or the signed event ID for public input. A duplicate stops before middleware. Eligible public history still stops after claiming its ID; a later live copy does not run. Incoming DM recovery and live delivery use the same admission rule. Eligible outgoing self copies can populate private history without middleware.
-3. **Run middleware once.** An eligible input enters its conversation or public-root queue. Middleware runs in registration order; put `bot.use(allowlist(pubkeys))` first to restrict everything downstream. Returning without `next()` stops routing. If the chain throws, the error is reported through the applicable error handler. In either case the ID stays claimed; reconnect and restart do not reopen it.
-4. **Route.** When middleware reaches routing, a DM is saved to private conversation history. Public input has no stored body or conversation history. The SDK invokes the matching scoped command, including argument checks and command-specific authorization. Otherwise it calls `handle()` for an admitted event. The claim is already durable, so a crash can leave a callback partially executed or prevent it from running at all.
+2. **Claim.** Atomically insert the canonical ID in the account/mode's SQLite store: the inner rumor ID for a DM, or the signed event ID for public input. A duplicate stops before middleware. Initial public history normally stops after the ID claim, so a later live copy does not run. See [relays that omit EOSE](RELAYS.md#relays-that-omit-eose) for the local time boundary. Incoming DM recovery and live delivery use the same admission rule. Eligible outgoing self copies can populate private history without middleware.
+3. **Run middleware once.** An eligible input enters its conversation or public-root queue. Middleware runs in registration order. Put access checks first to restrict everything downstream. Returning without `next()` stops routing. If the chain throws, the error is reported through the applicable error handler. In either case the ID stays claimed; reconnect and restart do not reopen it.
+4. **Route.** When middleware reaches routing, a DM is saved to private conversation history. Public input has no stored body or conversation history. For a matching command, the SDK validates the arguments before calling the handler. The handler decides who may act. Only unmatched input reaches `handle()`. The claim is already durable, so a crash can leave a callback partially executed or prevent it from running at all.
 5. **Publish outgoing events separately.** Sends, replies and reactions are stored before publication. Startup, reconnect or `flushOutbox()` can retry that exact signed event, not the incoming callback. Relay acceptance does not confirm delivery or reading.
+
+## Handler context
+
+| Read or call | Meaning |
+| --- | --- |
+| `ctx.sender` | Verified author’s account public key in lowercase hex |
+| `ctx.input.kind`, `ctx.input.text` | DM text (14), file (15, empty text), note (1), comment (1111) or another admitted public kind |
+| `ctx.input.id`, `ctx.input.event` | Inner message ID and decrypted rumor for a DM, signed event ID and full event for public input |
+| `ctx.input.createdAt` | Unix seconds. Stored DM `Message.timestamp` uses milliseconds. |
+| `ctx.input.file` | Optional [private attachment](#receive-and-download-a-private-file). Downloads are explicit. |
+| `ctx.args` | Validated arguments in command handlers only. Also passed as the second handler argument. |
+| `ctx.session` | State for this DM conversation or public thread. [Session methods](SESSIONS.md) |
+| `await ctx.thread({ limit: 10 })` | Earlier context, excluding the current input. Inspect `entries`, `coverage` and `complete`. |
+| `await ctx.reply(text)`, `await ctx.react("👍")` | Private on a DM and public on a public event. To quote a DM, [pass `replyTo`](#replies-and-references). |
 
 ## Processing and observations
 
-```ts
-const detach = bot.handle(async (ctx) => {
-  await ctx.reply("Thanks");
-});
-```
+Use `bot.use()` to count inputs or time `await next()` across commands and the fallback. To inspect saved DMs, call `dmHistory()` or `getMessage()`. See [routing methods](#routing-methods) for handler registration.
 
-`handle()` registers the fallback for DMs and [admitted signed events](PUBLIC.md#handle-tagged-public-events). It receives the same context as command handlers and can be registered before or after commands. Each Bot has one fallback. Call the returned unsubscribe function before registering a replacement.
+| Hook | When it runs | Return value of registration |
+| --- | --- | --- |
+| `bot.use(fn)` | In registration order. Wrap `await next()` in `try/catch` to handle a downstream error. | The Bot |
+| `bot.catch((error, ctx) => …)` | Observes uncaught processing errors with handler context. A second registration replaces the first. | The Bot |
+| `bot.onError((error, message) => …)` | Receives operational errors and uncaught business failures. Verified DM context is optional. Multiple observers can listen. | An unsubscribe function |
 
-To count inputs or time processing across commands and the fallback, register application middleware with `bot.use()`. Use `ctx.input` for the authenticated input, and wrap `await next()` to measure the downstream chain. Middleware counts inputs that reach its position in the chain. To inspect saved DMs, use `dmHistory()` or `getMessage()`.
+An uncaught business error can reach both `catch` and `onError`. A framework `InvalidArgsError` normally reaches `catch` only. Neither observer retries the handler. Chirli has no default logger. Keep message text and credentials out of diagnostics.
 
-Callbacks are serial within a conversation or public root; different queues can proceed concurrently. See the [event processing flow](#event-processing-flow) for the claim, history and outgoing retry boundaries.
+**Migrating from the older API.** Replace `bot.observe()` and `requestTiming()` with application middleware for input counting or processing metrics. Use private history if you need to inspect what was saved. Remove the legacy `nip4eCompatibility` option from your configuration. Both modes continue to publish their messaging public key.
 
-`onError(observer)` returns an unsubscribe function. It receives an error and optional verified message context. Observer failures are ignored; there is no SDK default logger.
+## Subscriptions and direct intake
 
-**Migrating from the older API.** Replace `bot.observe()` and `requestTiming()` with application middleware for input counting or processing metrics. Use private history if you need to inspect what was saved. For commands with argument-dependent authorization, validator exceptions are reported through `onError()` after middleware finishes. Use `onError()` to record those failures. A timer around `await next()` measures the downstream work, and a resolved `next()` can still be followed by a validator error report. Remove the legacy `nip4eCompatibility` option from your configuration. Both modes continue to publish their messaging public key.
+Set `dm: true` to receive DMs. At startup, Chirli publishes changes to an explicitly configured inbox (`dmRelays` or shared `relays`). Otherwise it reuses the account’s verified kind 10050 announcement. If none exists, it uses and announces `DEFAULT_DM_RELAYS`. See [relay selection](RELAYS.md) for lookup sources and empty lists.
 
-### Subscriptions and direct intake
-
-Use `dm: true` with an explicit nonempty `dmRelays` list to open the private inbox. Chirli subscribes to kind 1059 with a `#p` filter for the Bot's public key, and uses `historyLimit` for the initial per-relay fetch (default 500). The `relays` shorthand cannot enable this inbox. Use `dm: "inherit"` to prefer the verified account inbox announcement and use the supplied list as a fallback. The DM switch controls automatic relay intake and recovery. Sending DMs, account announcements and direct dispatch keep their existing behavior.
+The DM switch controls automatic intake and recovery. Sending DMs and direct dispatch also work with reception off. When enabled, Chirli subscribes to kind 1059 with a `#p` filter for the Bot's public key. `historyLimit` sets the initial per-relay fetch size (default 500).
 
 Set `subscriptions` in the constructor for other signed events, or call `bot.subscribe({ relays, filters })` to append one entry at a time. Each filter applies to its item's relays. The Bot starts with no custom subscriptions. Add entries before calling `start()` or after awaiting `stop()`. Registrations persist across restarts of the same Bot instance. `subscribe()` returns the Bot for chaining.
 
@@ -139,7 +163,6 @@ Set `subscriptions` in the constructor for other signed events, or call `bot.sub
 const bot = new Bot({
   signer,
   dm: true,
-  dmRelays: ["wss://inbox.example"],
   subscriptions: [
     {
       relays: ["wss://notes.example"],
@@ -156,11 +179,24 @@ await bot.start();
 
 Events only need to match one filter. Gift wraps received by a custom subscription are ignored. Use the private inbox or direct dispatch to process them.
 
-`await bot.dispatch(event)` accepts a complete signed Nostr event after startup. It rejects invalid signatures or IDs and returns `"queued"`, `"duplicate"` or `"ignored"`. Kind 1059 follows the normal decryption and recipient checks; the handler sees its inner rumor. Other signed inputs go to the same middleware and fallback, with command execution still subject to the supported scopes. Private seals and bare DM rumors are ineligible. Direct intake carries no relay provenance and shares ID claims with relay intake, including IDs already seen during relay history.
+### Dispatch a signed event
 
-`"queued"` confirms admission, so the caller can use it from a handler without waiting on that handler's own queue. Use `bot.idle()` outside handlers to wait for queued work.
+After startup, pass a complete signed Nostr event from your application. A direct call skips subscription filters and has no source relay. A command with a `relay:` scope cannot match it. It shares verification, ID claims, middleware and command routing with relay input.
 
-A `Message` contains rumor `id`, identity `sender`, peer `conversation`, `text`, millisecond `timestamp`, `source`, `direction`, verified `rumor`, optional parent `replyTo`, and optional transport `relay`. Relay provenance is not author-signed. Deduplication uses account/mode + rumor ID, not giftwrap ID.
+```ts
+const result = await bot.dispatch(event);
+if (result === "queued") await bot.idle(); // Only outside a handler.
+```
+
+| Result | Meaning |
+| --- | --- |
+| `"queued"` | Accepted for processing. Middleware can still stop the event. The handler may still be running. |
+| `"duplicate"` | Already seen, possibly through another relay, a history read or an earlier dispatch. |
+| `"ignored"` | No handler work was queued, for example an ineligible private message or an outgoing self copy. |
+
+An invalid outer ID or signature rejects the call. For a DM pass the signed kind 1059 envelope, even with `dm` disabled. Chirli decrypts and authenticates it. The handler receives the inner kind 14 or 15 message. Bare rumors and seals cannot substitute for the envelope. For delayed replies use [the original handler event](#replies-and-context-after-a-handler).
+
+A stored private `Message` contains rumor `id`, identity `sender`, peer `conversation`, `text`, millisecond `timestamp`, `source`, `direction`, verified `rumor`, optional parent `replyTo`, and optional transport `relay`. Relay provenance is not author-signed. Deduplication uses account/mode + rumor ID, not giftwrap ID.
 
 ## Sending and history
 
@@ -282,7 +318,7 @@ Use `ctx.react('👍')` to react to the current input, or pass the original even
 - For an authenticated DM, the reaction is a kind-7 rumor inside an encrypted DM envelope and uses the private outbox.
 - For a signed public note or comment, the reaction is a public [NIP-25](https://nips.nostr.com/25) kind-7 event written through the durable public outbox. It tags the target event and author; kind-1111 targets also get a `k` tag.
 
-Both methods return `{id, status}` with the same relay acceptance semantics as `send()`. Incoming reactions are ignored; reactions do not enter private text history or trigger handlers. See [delayed actions](#replies-and-context-after-a-handler) for what the Bot method verifies.
+Both methods return `{id, status}` with the same relay acceptance semantics as `send()`. Incoming encrypted reactions do not enter DM history or trigger handlers. Signed public kind 7 events can reach middleware and the fallback through a custom subscription or `dispatch()`. See [delayed actions](#replies-and-context-after-a-handler) for what the Bot method verifies.
 
 ### Delivery and retries
 
@@ -313,60 +349,69 @@ Message list limits are 1..100, default 30. These APIs describe retained private
 
 Arbitrary external effects and session saves are not atomic; applications own idempotency.
 
-## Bot middleware
+## Routing methods
 
 Every handler has a conversation-scoped `ctx.session` with `getItem`, `setItem`, `removeItem` and `clear`. See [conversation sessions](SESSIONS.md) for defaults, commit behavior, and a complete custom storage example.
 
 | Method | Behavior |
 | --- | --- |
 | `use(fn)` | Append middleware before message routing |
-| `command(definition, fn, options?)` | Register a command with optional scopes and an optional typed argument schema |
-| `handle(fn)` | Register the handler for messages with no matching command |
-| `catch(observer)` | Observe session/middleware failures without consuming them |
+| `command(definition, fn)` | Register a command with optional scopes and an optional typed argument schema |
+| `handle(fn)` | Register one fallback. Call the returned unsubscribe function before replacing it |
+| `catch(observer)` | Observe uncaught processing errors. See [error hooks](#processing-and-observations) |
 | `getCommandDefinitions()` | Detached snapshots of this Bot's active definitions |
 
-Use `bot.use()` to register Koa-style middleware. Each layer receives the same `ctx` and runs in registration order before routing. Call `next()` at most once; returning without it stops routing.
-
-Routing calls the first matching command with `(ctx, args)`. If none matches, it calls the handler registered with `handle(ctx => …)`. Authorization denial for a matching command ends routing. Both kinds of handler use the same context: `input`, `sender`, `conversation`, `session`, `reply`, `replyFile`, `react` and `thread`.
+Routing calls the first matching command with `(ctx, args)`. If none matches, it calls the handler registered with `handle(ctx => …)`. Returning early from a matched handler skips the fallback. Both kinds of handler use the same context: `input`, `sender`, `conversation`, `session`, `reply`, `replyFile`, `react` and `thread`.
 
 When args is a Zod 4 object, TypeScript infers its validated output in a separate handler-only ctx.args and the existing second handler parameter. The middleware context is not mutated; its property descriptors, methods and shared session are retained on the handler view. Ordinary middleware/fallback Context has no args. Required values are present, optional values include `undefined`, and enum values use the declared choices. For a definition stored in a separate variable, use `as const satisfies BotCommandDefinition` to preserve its literal types. A dynamic definition exposes unknown argument values until narrowed.
 
-The published `d` equals the command name; custom `id` and the old string shorthand are rejected. Omit `scopes` to use `["kind:14", "kind:1", "kind:1111"]`. An explicit list replaces the defaults and must contain at least one supported kind. Duplicate kinds are rejected. Kind 15 files go through middleware and `handle()` because their content is an attachment URL. `authorize(ctx, invocation)` controls execution independently of public metadata.
+The published `d` equals the command name; custom `id` and the old string shorthand are rejected. Omit `scopes` to use `["kind:14", "kind:1", "kind:1111"]`. An explicit list replaces the defaults and must contain at least one supported kind. Duplicate kinds are rejected. Kind 15 files go through middleware and `handle()` because their content is an attachment URL.
 
 `ctx.input` and `await ctx.thread({limit})` work across private and public input. `ctx.reply()` and `ctx.react()` stay encrypted for private input and publish kind 1111 and kind 7, respectively, for public input. Use Bot methods for local private history inspection. See [public inputs and threads](PUBLIC.md) for explicit inbox configuration, target rules and coverage limits.
 
 Session load, middleware, fallback and session save share one error boundary. `catch()` observes failures without reopening the ID, and observer failures do not replace the original error. Session writes are buffered and commit when middleware returns successfully, even after an intentional short-circuit; an uncaught exception skips the session commit.
 
-Omit a command from the next startup registry to withdraw it automatically on restart. Closing the Bot preserves the published catalog until that reconciliation. Runtime additions remain supported; runtime removal is not exposed.
+## Bot middleware
+
+Register middleware with `bot.use(fn)`. Each function receives the same `ctx` and runs in registration order before routing. Call `await next()` once to continue or return without calling it to stop.
+
+### Sender authorization
+
+Chirli exports `allowlist(pubkeys)` separately. It creates optional middleware that lets only listed senders continue. Register it before any middleware you want to protect.
+
+```ts
+import { allowlist } from "chirli";
+
+bot.use(allowlist([trustedIdentityPubkey]));
+```
+
+See [sender access](ACCESS.md) for key formats, empty lists and custom checks.
 
 ## Public commands
 
-Call `bot.command(definition, handler)` for every command you want to register. With catalog management enabled, `await bot.start()` publishes the registered definitions; `syncCommands()` is available to wait for or retry reconciliation. Set `announceCommands: false` to skip catalog synchronization while keeping registered handlers active. Observed remote commands absent locally are withdrawn with kind 5; no separate executor-list event is published. User-installed kind 10992 lists are untouched.
+Register each command with `bot.command(definition, handler)`. By default, `await bot.start()` publishes new and changed definitions and withdraws missing ones. To remove a command, omit it from the next startup registry. Closing the Bot leaves published definitions in place. Set `announceCommands: false` to keep handlers active without changing the remote catalog.
 
-| Method | Behavior |
-| --- | --- |
-| `syncCommands()` | Reconcile own author-scoped definitions on write relays; return net added/updated/removed IDs across the whole coalesced call. Rejects when catalog management is disabled. |
-| `discoverCommands({authors,relays,ids?,limit?})` | Read and verify author-scoped kind 31992 definitions and kind 5 withdrawals; optional ids narrows definitions only |
+Commands added after startup are announced automatically in the background. `await bot.flushAnnouncements()` waits for outstanding changes or retries pending announcements. It also covers account metadata. It does not force a fresh scan of an unchanged catalog or reconnect subscriptions.
 
-Command discovery is read-only and returns a bounded relay snapshot with `complete: false`. Neither discovery nor scopes grant execution permission. See [command syntax, schemas and lifecycle](NIP-CD.md).
+Use `await bot.discoverCommands({ authors, relays })` to read verified definitions and withdrawals. This read-only snapshot has `complete: false`. Optional `ids` narrows the definition query only. See [command discovery](NIP-CD.md#discovery) for limits and identifiers.
+
+### Migrating command registrations
+
+- Remove the third argument to `command()`. JavaScript calls with extra arguments now throw at registration so old access checks cannot be silently dropped.
+- Move `title` and `description` into the definition. Replace `authorize` with an early return in the handler. Use [sender middleware](ACCESS.md) to block a sender before argument validation or DM history storage.
+- Remove `syncCommands()` calls and imports of `BotCommandOptions` and `CommandSyncResult`. Startup and runtime additions synchronize automatically. With `reconnect: false`, [restart the Bot](RELAYS.md#current-subscription-health-and-initial-recovery) to restore disconnected subscriptions.
 
 ## Advanced integrations
 
 Use [`bot.dispatch(event)`](#subscriptions-and-direct-intake) to submit a signed event directly. To preserve relay provenance or distinguish historical events from live ones, deliver events through the callback passed to your custom `Transport.subscribe()`. The Bot takes the relay from the subscription and the `"history"` or `"live"` classification from the callback. Public history presented as live can execute commands. DM eligibility uses the authenticated rumor timestamp and first activation time.
 
-Custom `Transport` supplies `query`, `subscribe`, `publish` and `close`. Custom subscription readiness retains its existing contract. Direct built-in Transport subscriptions and bounded queries require actual EOSE; SDK-owned long-lived inboxes alone permit the local read-window fallback described in the relay reference. Physical socket health is independent of either completion signal. The built-in transport uses nostr-tools for pooled physical connections, REQ, EOSE timers, keepalive and ACK tracking, with bounded connect/EOSE/ACK/AUTH operations; `InboxSubscription` owns reconnect and recovery. See [relays](RELAYS.md) and [recovery](RECOVERY.md).
+Custom `Transport` supplies `query`, `subscribe`, `publish` and `close`. Direct built-in Transport subscriptions and bounded queries require actual EOSE; SDK-owned long-lived inboxes alone permit the local read-window fallback described in the relay reference. Physical socket health is independent of either completion signal. The built-in transport uses nostr-tools for pooled physical connections, REQ, EOSE timers, keepalive and ACK tracking, with bounded connect/EOSE/ACK/AUTH operations; `InboxSubscription` owns reconnect and recovery. See [relays](RELAYS.md) and [recovery](RECOVERY.md).
 
 `MessageStorage` implements `insert(account, entry)`, `query(account, options)` and `updateState(account, id, state)`. Entries include encoded payloads and diagnostic state. `sqliteMessageStorage(path)` supplies the default indexed backend. Bot creates and closes its default instance; supplied instances remain application-owned. Internal outbox, keys and metadata always use the `database` path. See [storage](STORAGE.md) for query and failure semantics.
 
 `refreshPeer(pubkey)` refreshes the peer’s messaging key and DM relays. The Bot publishes its own identity public key on startup. See [messaging identity](KEYS.md) for how existing declarations are handled.
 
 Exported `RelayError`, `SignerError`, `StorageEncryptionError` and `Nip4eCompatibilityError` distinguish operational failures. Relay diagnostics sanitize URLs/reasons; application error observers may still see sensitive business context. Optional timing observers cannot alter transport success. See [live diagnostics](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md#diagnose-slow-replies).
-
-Command removal is expressed by the next startup registry, not a runtime method. `syncCommands()` returns only `added`, `updated`, `removed` and optionally waits/retries automatic synchronization; normal startup and running changes require no manual call. Startup performs broad author-only kind 31992 reads per write relay, without `#d` or remote kind 5 queries. Discovery independently reads 31992 plus kind 5, adding `#d` only when `ids` is supplied, and returns no index result field. Protocol-level `CommandDefinition.id` still denotes an external event's actual `d`, separate from its event hash. See [upgrade details](NIP-CD.md#upgrade-behavior).
-
-## Sender authorization
-
-`allowlist(pubkeys: readonly string[])` returns ordinary middleware. Register `bot.use(allowlist(pubkeys))` before middleware whose effects need protection. It validates and snapshots lowercase hex account keys, checks the verified input author, and calls `next()` only for listed senders. `allowlist([])` blocks every external input from routing. The ID is already claimed; the middleware does not run on public history or outgoing self copies. [Sender authorization](ACCESS.md)
 
 ## Replies and context after a handler
 
@@ -439,10 +484,4 @@ When catalog management is enabled, synchronization publishes the derived Comman
 
 After middleware, routing first verifies command/target/scopes, then decodes and validates. A matched command's missing/invalid/extra arguments or Zod rejection raises `InvalidArgsError` with command, category (`decode` or `validation`) and bounded safe issues containing only code and registered field path. Submitted values, custom issue messages, raw decoder reasons and arbitrary custom paths are omitted. It never falls through to plain handling. Middleware may catch around await next(); otherwise bot.catch observes it once. With neither handler, it completes silently without an automatic response or retry. An uncaught framework InvalidArgsError skips the session commit; middleware that catches and returns successfully can commit its intentional session writes. The exact framework-generated error is handled separately from application-created errors, which are reported as ordinary failures. Neither path reruns the input.
 
-If a command uses args-dependent `authorize`, malformed input is silently consumed: no validation-error callback is exposed because invalid arguments cannot authorize an error response. Validator exceptions before authorization are retained internally until middleware unwinds, then reported unchanged to operational `onError`. They bypass middleware catch and bot.catch, cannot authorize an error reply, and do not commit sessions. Validators without authorize and other business errors retain existing error-chain semantics. For valid data authorize receives the validated invocation.args before the business handler. No new response-authorization or per-command error callback is introduced. Wrong targets/scopes and early middleware stops never generate a command-argument error. Only matched public commands reach command-argument validation. Historical and repeated events do not replay error handlers.
-
-### Command synchronization result across rounds
-
-Concurrent syncCommands calls share one in-flight promise. If registrations change during reconciliation or public-subscription EOSE, it repeats until the current registry is synchronized and returns combined added/updated/removed IDs across every completed round of that promise, including rounds before a caller joined it. Each ID appears at most once, in one category, ordered by its first observed change. Added then updated remains added; added then removed disappears from the net result; updated then removed becomes removed; removed then re-added becomes updated. Updated means a previously present coordinate changed during this operation and ends present, even if its original content was restored. These are net presence deltas from the low-level observed per-round differences, not a global relay archive/content diff. The low-level journal, signed event IDs, ACK requirements and per-round reconciliation are unchanged. Failure/cancellation rejects instead of returning partial results; already published durable work is not rolled back.
-
-With automatic reconnect disabled, successful `syncCommands()` on a catalog owner reopens a public filter only when every replica is unavailable. The filter and its configured relays stay the same. With catalog management disabled, stop and start the Bot to reopen subscriptions manually. See [subscription health](RELAYS.md#current-subscription-health-and-initial-recovery).
+A handler-level access check runs **after** validation. If your middleware sends a usage reply for invalid input, check access before sending that reply. A validator that throws follows the same error path as a thrown handler error. See [sender checks](ACCESS.md).
