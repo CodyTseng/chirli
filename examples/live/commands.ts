@@ -15,7 +15,6 @@ await runLive("commands", "Send /help, /ping or /whoami in a DM.", (bot) => {
     async (ctx) => {
       await ctx.reply("Commands: /ping, /whoami, /help");
     },
-    { title: "Help", description: "List the available DM commands." },
   );
 
   bot.command(
@@ -31,7 +30,6 @@ await runLive("commands", "Send /help, /ping or /whoami in a DM.", (bot) => {
     async (ctx) => {
       await ctx.reply("pong");
     },
-    { title: "Ping", description: "Reply pong." },
   );
 
   bot.command(
@@ -46,10 +44,6 @@ await runLive("commands", "Send /help, /ping or /whoami in a DM.", (bot) => {
     },
     async (ctx) => {
       await ctx.reply(`Your authenticated identity: ${ctx.sender}`);
-    },
-    {
-      title: "Who am I?",
-      description: "Show your authenticated Nostr identity.",
     },
   );
 

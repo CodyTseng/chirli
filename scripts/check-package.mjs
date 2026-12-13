@@ -161,6 +161,9 @@ for (const mode of ['nip4e', 'nip17']) {
   const bot = new Bot({mode, signer, database:':memory:', transport:wire, relays, dm:true, dmRelays:relays});
   assert.equal('observe' in bot, false);
   assert.equal('announce' in bot, false);
+  assert.equal('syncCommands' in bot, false);
+  assert.throws(() => bot.command({command:'legacy'}, () => {}, {authorize: () => false}), TypeError);
+  assert.deepEqual(bot.getCommandDefinitions(), []);
   assert.equal('rotateEncryptionKey' in bot, false);
   assert.equal('encryptionKeys' in bot, false);
   assert.equal(bot.subscribe({relays,filters:[{kinds:[1]}]}),bot);
@@ -210,6 +213,10 @@ const sqliteMessages=sqliteMessageStorage(':memory:');
 const sqliteClient=new Bot({signer:nsecSigner(generateSecretKey()),database:':memory:',messageStorage:sqliteMessages});await sqliteClient.close();sqliteMessages.close();
 const definition={command:'typed',scopes:['kind:14'],title:'Typed',description:'Type consumer only',args:z.object({n:z.bigint().meta({label:'N'})})} as const satisfies BotCommandDefinition;
 bot.command(definition, async (ctx, { n }) => { await ctx.reply(String(n + 1n)); });
+// @ts-expect-error Command registration accepts only a definition and handler.
+bot.command(definition, () => {}, {authorize: () => true});
+// @ts-expect-error The Bot manages command announcements automatically.
+bot.syncCommands();
 const recover: () => Promise<HistorySyncResult[]> = () => bot.syncHistory();
 `,
   );

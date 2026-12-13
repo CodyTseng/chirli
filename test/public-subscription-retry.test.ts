@@ -1,93 +1,55 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  nsecSigner,
-  generateSecretKey,
-  type Transport,
-  type CommandSyncResult,
-} from "../src/index.js";
-import { Client } from "../src/client.js";
-const urls = ["ws://retry-memory.invalid"];
-const wireDefinition = (name: string) => ({
-  id: name,
-  command: name,
-  title: name,
-  description: name,
-  scopes: ["kind:1", "kind:1111"],
-});
-test("coalesced result nets completed per-round changes without duplicate or crossed categories", async () => {
-  const empty = (): CommandSyncResult => ({
-    added: [],
-    updated: [],
-    removed: [],
+import { Bot, nsecSigner, generateSecretKey } from "../src/index.js";
+import { MemoryRelay } from "../examples/_support.js";
+
+test("automatic command publication can retry without reopening subscriptions", async () => {
+  const signer = nsecSigner(generateSecretKey());
+  const wire = new MemoryRelay().transport();
+  const relays = ["ws://retry-memory.invalid"];
+  const attempts: string[] = [];
+  let subscriptions = 0;
+  const bot = new Bot({
+    signer,
+    database: ":memory:",
+    relays,
+    reconnect: false,
+    subscriptions: [{ relays, filters: [{ kinds: [1] }] }],
+    transport: {
+      ...wire,
+      subscribe(urls, filter, receive, disconnect) {
+        if (filter.kinds?.includes(1)) subscriptions++;
+        return wire.subscribe(urls, filter, receive, disconnect);
+      },
+      async publish(urls, event) {
+        if (event.kind === 31992) {
+          attempts.push(event.id);
+          if (attempts.length === 1) throw new Error("offline");
+        }
+        return wire.publish(urls, event);
+      },
+    },
   });
-  const cases: { rounds: CommandSyncResult[]; expected: CommandSyncResult }[] =
-    [
-      {
-        rounds: [
-          { ...empty(), added: ["a", "b"] },
-          { ...empty(), updated: ["a", "a"], added: ["b", "c"] },
-        ],
-        expected: { added: ["a", "b", "c"], updated: [], removed: [] },
-      },
-      {
-        rounds: [
-          { ...empty(), added: ["a"] },
-          { ...empty(), removed: ["a"] },
-        ],
-        expected: empty(),
-      },
-      {
-        rounds: [
-          { ...empty(), updated: ["a"] },
-          { ...empty(), removed: ["a", "a"] },
-        ],
-        expected: { added: [], updated: [], removed: ["a"] },
-      },
-      {
-        rounds: [
-          { ...empty(), removed: ["a"] },
-          { ...empty(), added: ["a"] },
-        ],
-        expected: { added: [], updated: ["a"], removed: [] },
-      },
-      {
-        rounds: [
-          { ...empty(), updated: ["a"] },
-          { ...empty(), updated: ["a"] },
-        ],
-        expected: { added: [], updated: ["a"], removed: [] },
-      },
-    ];
-  for (const { rounds, expected } of cases) {
-    const wire: Transport = {
-      query: async () => [],
-      publish: async () => {},
-      subscribe: () => ({ ready: Promise.resolve(), close() {} }),
-      close() {},
-    };
-    const client = await Client.create({
-      signer: nsecSigner(generateSecretKey()),
-      database: ":memory:",
-      relays: urls,
-      transport: wire,
+  try {
+    await bot.start();
+    const failure = new Promise<unknown>((resolve) => {
+      bot.onError((error) => resolve(error));
     });
-    let index = 0;
-    // Isolate the result contract; real signed catalog/EOSE behavior is covered by command-sync-race.
-    Reflect.get(client, "commands").sync = async () => {
-      const round = rounds[index++];
-      if (index < rounds.length)
-        client.registerCommandDefinition({
-          ...wireDefinition(`round-${index}`),
-          scopes: ["kind:14"],
-        });
-      return round;
-    };
-    try {
-      assert.deepEqual(await client.syncCommands(), expected);
-      assert.equal(index, rounds.length);
-    } finally {
-      await client.close();
-    }
+    bot.command({ command: "ping", title: "Ping" }, () => {});
+    assert.match(String(await failure), /Command publication failed/);
+    assert.equal(attempts.length, 1);
+    await bot.flushAnnouncements();
+    await bot.flushAnnouncements();
+    assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+    const snapshot = await bot.discoverCommands({
+      authors: [bot.pubkey],
+      relays,
+    });
+    assert.equal(snapshot.commands[0].definition.title, "Ping");
+    assert.equal(subscriptions, 1);
+  } finally {
+    await bot.close();
+    wire.close();
+    await signer.close();
   }
 });

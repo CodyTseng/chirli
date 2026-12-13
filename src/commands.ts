@@ -20,12 +20,6 @@ interface State {
   pending: Event[];
 }
 
-export interface CommandSyncResult {
-  added: string[];
-  updated: string[];
-  removed: string[];
-}
-
 const identifier = (event: Event) =>
   event.tags.find((tag) => tag[0] === "d")?.[1] ?? "";
 const newer = (a: Event, b: Event) =>
@@ -37,7 +31,7 @@ const equal = (a: CommandDefinition, b: CommandDefinition) =>
 /** Reconciles one account's authoritative command registry on its configured write relays. */
 export class CommandCatalog {
   private state: State;
-  private operation?: Promise<CommandSyncResult>;
+  private operation?: Promise<void>;
 
   constructor(
     private identity: Identity,
@@ -177,7 +171,7 @@ export class CommandCatalog {
     definitions: CommandDefinition[],
     removals: string[] = [],
     active: () => boolean = () => true,
-  ): Promise<CommandSyncResult> {
+  ): Promise<void> {
     const desired = definitions.map(validateCommandDefinition);
     const task = (this.operation ?? Promise.resolve())
       .catch(() => {})
@@ -195,7 +189,7 @@ export class CommandCatalog {
     definitions: CommandDefinition[],
     removals: string[],
     active: () => boolean,
-  ): Promise<CommandSyncResult> {
+  ): Promise<void> {
     // Query every write relay independently. Partial transport query success is unsafe here.
     const reads = await Promise.all(
       this.relays.map((relay) => this.readKind(relay, 31992, active)),
@@ -221,11 +215,6 @@ export class CommandCatalog {
     }
     const pending: Event[] = [],
       known = new Map(events.map((event) => [event.id, event]));
-    const result = {
-      added: [] as string[],
-      updated: [] as string[],
-      removed: [] as string[],
-    };
     const now = Math.floor(Date.now() / 1000);
     const onEveryRelay = (event: Event) =>
       reads.every((read) => read.some((copy) => copy.id === event.id));
@@ -263,7 +252,6 @@ export class CommandCatalog {
           encodeCommandDefinition(definition, timeFor(id)),
         );
         enqueue(event);
-        (previous ? result.updated : result.added).push(id);
       }
     }
 
@@ -295,7 +283,6 @@ export class CommandCatalog {
         (!previous || deletion.created_at >= previous.created_at)
       ) {
         // A tombstone staged before a crash is not proof every relay received it.
-        if (!onEveryRelay(deletion)) result.removed.push(id);
         enqueue(deletion);
       } else {
         enqueue(
@@ -304,7 +291,6 @@ export class CommandCatalog {
             encodeCommandRevocation(this.identity.pubkey, id, timeFor(id)),
           ),
         );
-        result.removed.push(id);
       }
     }
 
@@ -330,7 +316,6 @@ export class CommandCatalog {
         );
       this.save({ ...this.state, pending: this.state.pending.slice(1) });
     }
-    return result;
   }
 
   definition(id: string): Event | undefined {

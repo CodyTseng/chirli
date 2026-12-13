@@ -538,20 +538,15 @@ for (const mode of ["nip4e", "nip17"] as const) {
         }),
       },
       async (ctx, { count, body }) => {
+        if (ctx.sender !== a.pubkey) {
+          denied++;
+          return;
+        }
         commands++;
         assert.equal(ctx.input.sender, a.pubkey);
         assert.equal(ctx.input.event.kind, 14);
         assert.equal(service.getMessage(ctx.input.id)?.relay, relay.url);
         await ctx.reply(`${count}: ${body}`);
-      },
-      {
-        authorize: (ctx) => {
-          if (ctx.sender !== a.pubkey) {
-            denied++;
-            return false;
-          }
-          return true;
-        },
       },
     );
     bot.command(
@@ -568,7 +563,6 @@ for (const mode of ["nip4e", "nip17"] as const) {
         description: "Never automatically publish this private command.",
       },
       () => {},
-      {},
     );
     bot.command(
       {
@@ -586,7 +580,6 @@ for (const mode of ["nip4e", "nip17"] as const) {
       async (ctx) => {
         await ctx.reply("legacy works");
       },
-      {},
     );
     bot.handle(() => {
       fallback++;

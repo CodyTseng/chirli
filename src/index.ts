@@ -22,7 +22,6 @@ export {
   type MessageHandler,
   type Middleware,
   type Next,
-  type BotCommandOptions,
   type CommandHandler,
   type BotOptions,
   type Session,
@@ -111,7 +110,6 @@ export {
 } from "./defaults.js";
 export type { MetadataCacheOptions } from "./messaging-metadata.js";
 
-export type { CommandSyncResult } from "./commands.js";
 export type { ProfileOptions } from "./account-profile.js";
 
 export { allowlist } from "./allowlist.js";

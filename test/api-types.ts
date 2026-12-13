@@ -133,27 +133,28 @@ function commandHandlers(bot: Bot, dynamic: BotCommandDefinition) {
     }),
   } as const satisfies BotCommandDefinition;
 
-  bot.command(
-    definition,
-    (_ctx, args) => {
-      const count: bigint = args.count;
-      const contextCount: bigint = _ctx.args.count;
-      void contextCount;
-      const enabled: boolean = args.enabled;
-      const target: CommandAddress = args.target;
-      const mode: "fast" | "safe" | undefined = args.mode;
-      // @ts-expect-error Argument names are checked.
-      void args.typo;
-      // @ts-expect-error Optional values may be undefined.
-      void (args.mode satisfies "fast" | "safe");
-      // @ts-expect-error Values must match the schema.
-      void (args.count satisfies string);
-      return { count, enabled, target, mode };
-    },
-    {
-      authorize: (_ctx, { args }) => args.enabled && args.count > 0n,
-    },
-  );
+  bot.command(definition, (_ctx, args) => {
+    const count: bigint = args.count;
+    const contextCount: bigint = _ctx.args.count;
+    void contextCount;
+    const enabled: boolean = args.enabled;
+    const target: CommandAddress = args.target;
+    const mode: "fast" | "safe" | undefined = args.mode;
+    // @ts-expect-error Argument names are checked.
+    void args.typo;
+    // @ts-expect-error Optional values may be undefined.
+    void (args.mode satisfies "fast" | "safe");
+    // @ts-expect-error Values must match the schema.
+    void (args.count satisfies string);
+    return { count, enabled, target, mode };
+  });
+
+  // @ts-expect-error Only a definition and handler are accepted.
+  bot.command(definition, () => {}, { authorize: () => true });
+  // @ts-expect-error Access checks belong in the handler, not the definition.
+  bot.command({ ...definition, authorize: () => false }, () => {});
+  // @ts-expect-error Command publication happens automatically.
+  bot.syncCommands();
 
   bot.command(dynamic, (_ctx, args) => {
     const value: unknown = args.anyName;
@@ -210,7 +211,7 @@ function commandNamesOnly(bot: Bot) {
       }),
     },
     () => {},
-    // @ts-expect-error The command registration options no longer include id.
+    // @ts-expect-error Registration has no options argument.
     { id: "legacy" },
   );
   bot.command(

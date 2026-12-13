@@ -1,11 +1,6 @@
 import { RelayError } from "./errors.js";
 import { matchFilter, verifyEvent, type Event, type Filter } from "nostr-tools";
-import {
-  physicalConnectionState,
-  subscribeInbox,
-  type Subscription,
-  type Transport,
-} from "./relay.js";
+import { subscribeInbox, type Subscription, type Transport } from "./relay.js";
 import type { Store } from "./store.js";
 import { validTimestamp } from "./protocol.js";
 
@@ -186,25 +181,6 @@ export class InboxSubscription implements Subscription {
 
   get receivesDirectMessages(): boolean {
     return this.options.directMessages === true;
-  }
-
-  /** Preserve healthy replicas and subscriptions with automatic reconnect. */
-  reopenPublicIfUnavailable(): InboxSubscription {
-    if (
-      this.closed ||
-      this.options.reconnect !== false ||
-      this.receivesDirectMessages ||
-      this.replicas.some(
-        (replica) =>
-          replica.attempt?.subscription !== undefined &&
-          physicalConnectionState(this.options.transport, replica.url) !==
-            false,
-      )
-    )
-      return this;
-
-    this.close();
-    return new InboxSubscription(this.options);
   }
 
   private current(replica: Replica, attempt: Attempt) {

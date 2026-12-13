@@ -404,22 +404,16 @@ for (const mode of ["nip17", "nip4e"] as const)
         await f.close();
       }
     });
-test("args-dependent authorization never grants malformed-input error response access; valid args reach authorize", async () => {
+test("handler access checks see only valid args and early returns skip fallback", async () => {
   const f = fixture();
-  let caught = 0,
-    authorized = 0,
-    handlers = 0;
-  f.bot.use(async (_ctx, next) => {
-    try {
-      await next();
-    } catch (error) {
-      caught++;
-      throw error;
-    }
+  const checks: bigint[] = [],
+    errors: unknown[] = [];
+  let fallback = 0;
+  f.bot.catch((error) => {
+    errors.push(error);
   });
-  f.bot.catch(async (_error, ctx) => {
-    caught++;
-    await ctx.reply("must not expose");
+  f.bot.handle(() => {
+    fallback++;
   });
   f.bot.command(
     {
@@ -427,26 +421,24 @@ test("args-dependent authorization never grants malformed-input error response a
       scopes: ["kind:14", "kind:1"],
       args: z.object({ n: z.bigint().min(1n) }),
     },
-    () => {
-      handlers++;
-    },
-    {
-      authorize: (_ctx, invocation) => {
-        authorized++;
-        assert.equal(invocation.args.n, 2n);
-        return false;
-      },
+    async (ctx, { n }) => {
+      checks.push(n);
+      if (ctx.sender !== f.user.pubkey || n > 1n) return;
+      await ctx.reply("allowed");
     },
   );
   try {
     await f.start();
-    for (const text of ["/secret", "/secret nope", "/secret 0", "/secret 2"])
+    for (const text of [
+      "/secret",
+      "/secret nope",
+      "/secret 0",
+      "/secret 2",
+      "/secret 1",
+    ])
       await f.send(text);
-    assert.equal(caught, 0);
-    assert.equal(authorized, 1);
-    assert.equal(handlers, 0);
     const author = localNip17Identity();
-    for (const suffix of ["", " nope", " 0"]) {
+    for (const suffix of ["", " nope", " 0", " 1"]) {
       const event = await author.sign({
         kind: 1,
         created_at: 1,
@@ -456,12 +448,16 @@ test("args-dependent authorization never grants malformed-input error response a
       await f.bot.dispatch(event);
       await f.bot.idle();
     }
-    assert.equal(caught, 0);
-    assert.equal(
+    assert.equal(errors.length, 6);
+    assert.ok(errors.every((error) => error instanceof InvalidArgsError));
+    assert.deepEqual(checks, [2n, 1n, 1n]);
+    assert.equal(fallback, 0);
+    assert.deepEqual(
       f.bot
         .dmHistory(f.user.pubkey)
-        .messages.filter((message) => message.direction === "outgoing").length,
-      0,
+        .messages.filter((message) => message.direction === "outgoing")
+        .map((message) => message.text),
+      ["allowed"],
     );
   } finally {
     await f.close();
@@ -579,12 +575,11 @@ test("entry allowlist denial precedes argument validation and every error-respon
 
 for (const mode of ["nip17", "nip4e"] as const)
   for (const kind of [14, 1, 1111])
-    test(`${mode}/${kind}: pre-authorization validator exceptions bypass reply hooks but are never replayed`, async () => {
+    test(`${mode}/${kind}: validator exceptions reach error hooks without committing or replaying`, async () => {
       let saves = 0,
         validators = 0,
         middlewareCaught = 0,
         botCaught = 0,
-        authorized = 0,
         handled = 0,
         after = 0;
       const original = new Error("private validator failure"),
@@ -625,12 +620,6 @@ for (const mode of ["nip17", "nip4e"] as const)
         () => {
           handled++;
         },
-        {
-          authorize: () => {
-            authorized++;
-            return true;
-          },
-        },
       );
       try {
         await f.start();
@@ -660,16 +649,8 @@ for (const mode of ["nip17", "nip4e"] as const)
         }
         await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(
-          [
-            validators,
-            middlewareCaught,
-            botCaught,
-            authorized,
-            handled,
-            after,
-            saves,
-          ],
-          [1, 0, 0, 0, 0, 1, 0],
+          [validators, middlewareCaught, botCaught, handled, after, saves],
+          [1, 1, 1, 0, 0, 0],
         );
         assert.deepEqual(operations, [original]);
         if (kind === 14) assert.equal(f.bot.getMessageState(id), "failed");
@@ -677,16 +658,8 @@ for (const mode of ["nip17", "nip4e"] as const)
         await f.bot.start();
         await new Promise((resolve) => setImmediate(resolve));
         assert.deepEqual(
-          [
-            validators,
-            middlewareCaught,
-            botCaught,
-            authorized,
-            handled,
-            after,
-            saves,
-          ],
-          [1, 0, 0, 0, 0, 1, 0],
+          [validators, middlewareCaught, botCaught, handled, after, saves],
+          [1, 1, 1, 0, 0, 0],
         );
         assert.deepEqual(operations, [original]);
       } finally {
@@ -785,7 +758,7 @@ for (const mode of ["nip17", "nip4e"] as const)
       }
     });
 
-test("validator exceptions without command authorize preserve the existing business error chain", async () => {
+test("validator exceptions preserve the original error through middleware and catch", async () => {
   const f = fixture(),
     original = new Error("validator");
   let middleware = 0,
@@ -839,42 +812,6 @@ test("reserved __proto__ schema field is rejected and the runtime removal API is
       /reserved top-level/,
     );
     assert.equal("removeCommand" in f.bot, false);
-  } finally {
-    await f.close();
-  }
-});
-
-test("deferred validator failures retain processing semantics without registering timing or exposing an internal API", async () => {
-  const f = fixture(),
-    original = new Error("validator"),
-    operations: unknown[] = [];
-  let caught = 0;
-  f.bot.command(
-    {
-      command: "secure",
-      scopes: ["kind:14"],
-      args: z.object({
-        n: z.bigint().refine(() => {
-          throw original;
-        }),
-      }),
-    },
-    () => assert.fail(),
-    { authorize: () => assert.fail("authorization must not run") },
-  );
-  f.bot.catch(() => {
-    caught++;
-  });
-  f.bot.onError((error) => {
-    operations.push(error);
-  });
-  try {
-    await f.start();
-    const result = await f.send("/secure 1");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(f.bot.getMessageState(result.id), "failed");
-    assert.equal(caught, 0);
-    assert.deepEqual(operations, [original]);
   } finally {
     await f.close();
   }

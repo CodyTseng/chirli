@@ -105,7 +105,6 @@ test("a catalog opt-out leaves remote commands intact and runs local commands", 
     await listener.stop();
     await listener.start();
     await listener.flushAnnouncements();
-    await assert.rejects(listener.syncCommands(), /management is disabled/);
     assert.equal(handled, 1);
     assert.equal(catalogQueries, 0);
     assert.deepEqual(catalogEvents, []);
@@ -117,7 +116,7 @@ test("a catalog opt-out leaves remote commands intact and runs local commands", 
   }
 });
 
-for (const during of ["startup", "manual recovery"] as const) {
+for (const during of ["startup", "restart"] as const) {
   test(`stop closes subscriptions installed during ${during}`, async () => {
     const { base, author, wire } = subscriber();
     type Subscribe = Parameters<Transport["subscribe"]>;
@@ -168,10 +167,11 @@ for (const during of ["startup", "manual recovery"] as const) {
       author.sign({ kind: 1, content, tags: [], created_at: 1 });
     try {
       await bot.start();
-      if (during === "manual recovery") {
+      if (during === "restart") {
         for (const entry of installed) entry.disconnect?.(new Error("Dropped"));
         stopAt = 4;
-        await assert.rejects(bot.syncCommands(), /synchronization canceled/);
+        await bot.stop();
+        await bot.start();
       }
       assert.ok(stopping);
       await stopping;

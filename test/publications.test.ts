@@ -270,7 +270,6 @@ for (const mode of ["nip17", "nip4e"] as const)
         }),
       },
       () => {},
-      { title: "Ping", description: "Reply pong." },
     );
     try {
       await bot.start();

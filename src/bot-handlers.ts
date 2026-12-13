@@ -23,7 +23,6 @@ import {
   type BotCommandDefinition,
   type CommandArgs,
   type CommandDefinition,
-  type CommandInvocation,
 } from "./nipcd.js";
 
 const defaultCommandScopes: readonly string[] = [
@@ -72,19 +71,6 @@ export type CommandHandler<
   S = Record<string, unknown>,
 > = (ctx: CommandContext<CommandArgs<D>, S>, args: CommandArgs<D>) => unknown;
 
-export interface BotCommandOptions<
-  S = Record<string, unknown>,
-  D extends BotCommandDefinition = BotCommandDefinition,
-> {
-  /** Fallback public metadata; fields on the definition take precedence. */
-  title?: string;
-  description?: string;
-  authorize?: (
-    ctx: Context<S>,
-    invocation: CommandInvocation<CommandArgs<D>>,
-  ) => boolean | Promise<boolean>;
-}
-
 export class BotHandlers<S = Record<string, unknown>> {
   private middleware: Middleware<S>[] = [];
   private fallback?: MessageHandler<S>;
@@ -95,7 +81,6 @@ export class BotHandlers<S = Record<string, unknown>> {
   ) => unknown | Promise<unknown>;
   private detach?: () => void;
   private detachPublic?: () => void;
-  private validatorFailures = new WeakMap<Context<S>, { error: unknown }>();
   private invalidArgs = new WeakMap<Context<S>, InvalidArgsError>();
   private argumentError(ctx: Context<S>, error: InvalidArgsError) {
     this.invalidArgs.set(ctx, error);
@@ -170,30 +155,24 @@ export class BotHandlers<S = Record<string, unknown>> {
   command<const D extends BotCommandDefinition>(
     command: D,
     fn: CommandHandler<NoInfer<D>, S>,
-    options: BotCommandOptions<S, NoInfer<D>> = {},
   ) {
     this.assertActive();
-    if ("publish" in options)
-      throw new TypeError("Configure publication with announceCommands");
-    if (
-      "id" in options ||
-      (typeof command === "object" && command !== null && "id" in command)
-    )
+    if (typeof command !== "object" || command === null)
+      throw new TypeError("Use a command definition object");
+    if ("id" in command)
       throw new TypeError(
         "Custom command id is not supported; the command name determines its published identifier",
       );
-    const { title, description, authorize } = options;
-    if (typeof command !== "object" || command === null)
-      throw new TypeError("Use a command definition object");
+    if ("authorize" in command)
+      throw new TypeError("Check access in the handler or middleware");
     const schema = command.args ?? z.object({});
     const definition: CommandDefinition = {
       ...command,
       scopes: command.scopes ?? defaultCommandScopes,
       args: commandArguments(schema),
       id: command.command,
-      title: command.title ?? title ?? command.command,
-      description:
-        command.description ?? description ?? `Run /${command.command}.`,
+      title: command.title ?? command.command,
+      description: command.description ?? `Run /${command.command}.`,
     };
     const snapshot = validateCommandDefinition(definition);
     const kinds = (snapshot.scopes ?? []).filter((scope) =>
@@ -239,24 +218,14 @@ export class BotHandlers<S = Record<string, unknown>> {
         executor,
         relay: routing.relay,
       });
-      // An args-dependent authorization cannot authorize an error response for malformed input.
       if (parsed.status !== "matched") {
-        if (authorize) return true;
         throw this.argumentError(
           ctx,
           new InvalidArgsError(snapshot.command, "decode"),
         );
       }
-      let validated: Awaited<ReturnType<typeof schema.safeParseAsync>>;
-      try {
-        validated = await schema.safeParseAsync(parsed.invocation.args);
-      } catch (error) {
-        if (!authorize) throw error;
-        this.validatorFailures.set(ctx, { error });
-        return true;
-      }
+      const validated = await schema.safeParseAsync(parsed.invocation.args);
       if (!validated.success) {
-        if (authorize) return true;
         const names = new Set(
           (snapshot.args ?? []).map((argument) => argument.name),
         );
@@ -287,24 +256,18 @@ export class BotHandlers<S = Record<string, unknown>> {
         );
       }
       const args = validated.data as CommandArgs<D>;
-      const invocation = { ...parsed.invocation, args } as CommandInvocation<
-        CommandArgs<D>
-      >;
-      if (!authorize || (await authorize(ctx, invocation))) {
-        const descriptors = Object.getOwnPropertyDescriptors(ctx);
-        descriptors.args = {
-          value: args,
-          enumerable: true,
-          configurable: false,
-          writable: false,
-        };
-        const commandContext = Object.create(
-          Object.getPrototypeOf(ctx),
-          descriptors,
-        ) as CommandContext<CommandArgs<D>, S>;
-        await fn(commandContext, args);
-      }
-      // A matched command owns the route even when its authorization denies execution.
+      const descriptors = Object.getOwnPropertyDescriptors(ctx);
+      descriptors.args = {
+        value: args,
+        enumerable: true,
+        configurable: false,
+        writable: false,
+      };
+      const commandContext = Object.create(
+        Object.getPrototypeOf(ctx),
+        descriptors,
+      ) as CommandContext<CommandArgs<D>, S>;
+      await fn(commandContext, args);
       return true;
     });
     return this;
@@ -446,10 +409,8 @@ export class BotHandlers<S = Record<string, unknown>> {
     };
     try {
       await dispatch(0);
-      if (!this.validatorFailures.has(ctx)) await commit();
+      await commit();
     } catch (e) {
-      const failure = this.validatorFailures.get(ctx);
-      if (failure) throw failure.error;
       if (this.errorHandler) {
         try {
           await this.errorHandler(e, ctx);
@@ -462,9 +423,6 @@ export class BotHandlers<S = Record<string, unknown>> {
       // Business errors reach the operational observer; the input ID stays claimed.
       throw e;
     }
-    // Exit the reply-capable middleware/catch chain before reporting an unapproved validator exception.
-    const failure = this.validatorFailures.get(ctx);
-    if (failure) throw failure.error;
   }
 
   start() {

@@ -36,7 +36,6 @@ async function run(signer: Signer, mode: "nip17" | "nip4e") {
     async (ctx) => {
       await ctx.reply("nsec signer pong");
     },
-    {},
   );
   peer.handle(({ input }) => {
     response = input.text;

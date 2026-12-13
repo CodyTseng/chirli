@@ -78,7 +78,6 @@ for (const mode of ["nip17", "nip4e"] as const)
         async (ctx) => {
           await ctx.reply("pong");
         },
-        {},
       );
       peer.handle((message) => {
         replies.push(message.text);

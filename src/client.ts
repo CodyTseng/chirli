@@ -97,7 +97,7 @@ import {
   savedAccountLists,
 } from "./account-lists.js";
 import { discoverCommandCatalog } from "./command-discovery.js";
-import { CommandCatalog, type CommandSyncResult } from "./commands.js";
+import { CommandCatalog } from "./commands.js";
 import type { MessageState } from "./storage.js";
 import type { MessageStorage } from "./message-storage.js";
 import { IdentityDeclaration } from "./keys.js";
@@ -255,7 +255,7 @@ export class Client {
   private managesCommandCatalog = false;
   private commandSyncScheduled = false;
   private revokedCommands = new Set<string>();
-  private synchronizing?: Promise<CommandSyncResult>;
+  private synchronizing?: Promise<void>;
   private announcing?: Promise<void>;
   private readonly coreStore: Store;
   private readonly account: Identity;
@@ -672,7 +672,7 @@ export class Client {
       else await this.protocol.prepare();
       if (!current()) return;
 
-      if (this.managesCommandCatalog) await this.syncCommands();
+      if (this.managesCommandCatalog) await this.reconcileCommands();
       if (!current()) return;
 
       if (publishMetadata) {
@@ -1386,76 +1386,42 @@ export class Client {
     queueMicrotask(() => {
       this.commandSyncScheduled = false;
       if (this.running && !this.closing)
-        void this.syncCommands().catch((error) => this.report(error));
+        void this.reconcileCommands().catch((error) => this.report(error));
     });
   }
 
   /** Synchronize public definitions and NIP-09 withdrawals on write relays. */
-  syncCommands(): Promise<CommandSyncResult> {
+  private reconcileCommands(): Promise<void> {
     this.assertOpen();
-    if (this.options.announceCommands === false)
-      return Promise.reject(
-        new Error("Command catalog management is disabled"),
-      );
-    this.managesCommandCatalog = true;
     if (this.synchronizing) return this.synchronizing;
     const generation = this.generation;
     const active = () =>
       !this.closed && !this.closing && this.generation === generation;
-    const task = (async () => {
-      // Net presence changes across every completed round in this coalesced operation.
-      const changes = new Map<string, { initial: boolean; current: boolean }>();
-      for (;;) {
-        const revision = this.commandRevision,
-          removals = [...this.revokedCommands];
-        const result = await this.commands.sync(
-          this.publicCommandDefinitions(),
-          removals,
-          active,
-        );
-        for (const category of ["added", "updated", "removed"] as const) {
-          for (const id of result[category]) {
-            const change = changes.get(id) ?? {
-              initial: category !== "added",
-              current: false,
-            };
-            change.current = category !== "removed";
-            changes.set(id, change);
+    this.synchronizing = Promise.resolve().then(async () => {
+      try {
+        for (;;) {
+          const revision = this.commandRevision,
+            removals = [...this.revokedCommands];
+          await this.commands.sync(
+            this.publicCommandDefinitions(),
+            removals,
+            active,
+          );
+          if (!active()) throw new Error("Command synchronization canceled");
+          for (const id of removals)
+            if (!this.commandDefinitions.has(id))
+              this.revokedCommands.delete(id);
+          if (this.commandRevision === revision) {
+            this.syncedCommandRevision = revision;
+            return;
           }
         }
-        for (const id of removals)
-          if (!this.commandDefinitions.has(id)) this.revokedCommands.delete(id);
-        if (this.commandRevision === revision) {
-          if (!active()) throw new Error("Command synchronization canceled");
-          if (
-            this.running &&
-            !this.starting &&
-            this.options.reconnect === false
-          ) {
-            const reopened = await this.subscriptions.reopenPublic();
-            if (reopened && active()) await this.publicInbox.flush();
-          }
-          if (!active()) throw new Error("Command synchronization canceled");
-          if (this.commandRevision !== revision) continue;
-          this.syncedCommandRevision = revision;
-          const combined: CommandSyncResult = {
-            added: [],
-            updated: [],
-            removed: [],
-          };
-          for (const [id, change] of changes) {
-            if (change.current)
-              combined[change.initial ? "updated" : "added"].push(id);
-            else if (change.initial) combined.removed.push(id);
-          }
-          return combined;
-        }
+      } finally {
+        // Retire the task in the same turn as the final revision check.
+        this.synchronizing = undefined;
       }
-    })().finally(() => {
-      if (this.synchronizing === task) this.synchronizing = undefined;
     });
-    this.synchronizing = task;
-    return task;
+    return this.synchronizing;
   }
 
   announce(): Promise<void> {
@@ -1472,7 +1438,7 @@ export class Client {
       if (!active()) return;
       await this.metadata.start();
       await this.keys.announce();
-      if (this.managesCommandCatalog) await this.syncCommands();
+      if (this.managesCommandCatalog) await this.reconcileCommands();
       if (!active()) return;
       await this.publishProfile(active);
       if (active()) await this.publishMetadata();
@@ -1576,7 +1542,7 @@ export class Client {
       (this.syncedCommandRevision !== this.commandRevision ||
         this.commands.hasPending())
     ) {
-      await this.syncCommands();
+      await this.reconcileCommands();
     }
     if (pendingKey) await this.publishMetadata();
     else if (this.announcements.hasPending())
@@ -1675,7 +1641,7 @@ export class Client {
     }
     this.revokedCommands.delete(snapshot.id);
     this.commandRevision++;
-    await this.syncCommands();
+    await this.reconcileCommands();
     const event = this.commands.definition(snapshot.id);
     if (!event)
       throw new Error("Command definition missing after synchronization");
@@ -1691,7 +1657,7 @@ export class Client {
     this.commandDefinitions.delete(id);
     this.revokedCommands.add(id);
     this.commandRevision++;
-    await this.syncCommands();
+    await this.reconcileCommands();
     const event = this.commands.revocation(id);
     if (!event)
       throw new Error("Command revocation missing after synchronization");

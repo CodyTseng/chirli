@@ -16,27 +16,6 @@ export class SubscriptionManager {
     await Promise.all(this.active.map((subscription) => subscription.ready));
   }
 
-  async reopenPublic(): Promise<boolean> {
-    const reopened: Promise<void>[] = [];
-    const active = this.active;
-    for (const [index, subscription] of active.entries()) {
-      const next = subscription.reopenPublicIfUnavailable();
-      if (active !== this.active) {
-        if (next !== subscription) {
-          void next.ready.catch(() => {});
-          next.close();
-        }
-        break;
-      }
-      if (next !== subscription) {
-        active[index] = next;
-        reopened.push(next.ready);
-      }
-    }
-    await Promise.all(reopened);
-    return reopened.length > 0;
-  }
-
   async syncHistory() {
     return (
       await Promise.all(

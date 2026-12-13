@@ -98,7 +98,7 @@ const makeEvent = (
     content: `/ping@${npubEncode(pubkey)}`,
   });
 
-test("command sync restores a disconnected inbox with its original filter", async () => {
+test("restart restores a disconnected inbox with its original filter", async () => {
   const network = new ControlledRelays(),
     author = localNip17Identity();
   let calls = 0,
@@ -136,7 +136,8 @@ test("command sync restores a disconnected inbox with its original filter", asyn
     old.receive(late, "live");
     await bot.idle();
     assert.equal(calls, 2);
-    await bot.syncCommands();
+    await bot.stop();
+    await bot.start();
     assert.equal(network.attempts(urls[0]), 2);
     await bot.idle();
     assert.equal(
@@ -149,11 +150,11 @@ test("command sync restores a disconnected inbox with its original filter", asyn
     await bot.idle();
     assert.equal(calls, 3);
     await bot.stop();
-    await bot.syncCommands();
+    await bot.flushAnnouncements();
     assert.equal(
       network.attempts(urls[0]),
       2,
-      "sync after stop must not revive subscriptions",
+      "flushing after stop must not revive subscriptions",
     );
   } finally {
     await bot.close();
@@ -210,7 +211,7 @@ test("a reconnect retries the same public reply despite a failed DM outbox", asy
   }
 });
 
-test("one failed replica does not recycle another healthy public replica; command sync restores demand when all are down", async () => {
+test("command announcements leave both healthy and disconnected public replicas alone", async () => {
   const network = new ControlledRelays(),
     author = localNip17Identity();
   let calls = 0;
@@ -235,7 +236,8 @@ test("one failed replica does not recycle another healthy public replica; comman
     const failed = network.latest(urls[0]);
     assert.ok(healthy && failed);
     failed.drop();
-    await bot.syncCommands();
+    bot.command({ command: "first" }, () => {});
+    await bot.flushAnnouncements();
     assert.equal(healthy.closed, false);
     assert.deepEqual(
       urls.map((url) => network.attempts(url)),
@@ -245,7 +247,14 @@ test("one failed replica does not recycle another healthy public replica; comman
     await bot.idle();
     assert.equal(calls, 1);
     healthy.drop();
-    await bot.syncCommands();
+    bot.command({ command: "second" }, () => {});
+    await bot.flushAnnouncements();
+    assert.deepEqual(
+      urls.map((url) => network.attempts(url)),
+      [1, 1],
+    );
+    await bot.stop();
+    await bot.start();
     assert.deepEqual(
       urls.map((url) => network.attempts(url)),
       [2, 2],

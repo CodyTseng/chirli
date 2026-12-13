@@ -77,7 +77,6 @@ for (const mode of ["nip17", "nip4e"] as const)
       (_ctx, { text }) => {
         simple.push(text ?? "");
       },
-      {},
     );
     bot.command(
       {
@@ -90,7 +89,6 @@ for (const mode of ["nip17", "nip4e"] as const)
       (_ctx, { n }) => {
         typed.push(n);
       },
-      {},
     );
     bot.handle(() => {
       fallback++;
@@ -150,7 +148,6 @@ test("Bot detaches without stopping Client and injected transport remains applic
       }),
     },
     () => {},
-    {},
   );
   b.command(
     {
@@ -165,7 +162,6 @@ test("Bot detaches without stopping Client and injected transport remains applic
     () => {
       handled++;
     },
-    {},
   );
   try {
     await c.start();
@@ -502,7 +498,6 @@ test("closing drains default sessions and preserves state inspection across sign
       entered();
       await gate;
     },
-    {},
   );
   try {
     await c.start();

@@ -15,7 +15,6 @@ import {
 } from "./client.js";
 import { BotHandlers, type Middleware } from "./bot-handlers.js";
 import type {
-  BotCommandOptions,
   CommandHandler,
   Context,
   MessageHandler,
@@ -28,7 +27,6 @@ import type { Message, MessageListOptions } from "./store.js";
 
 export type {
   CommandContext,
-  BotCommandOptions,
   CommandHandler,
   Context,
   MessageHandler,
@@ -133,9 +131,13 @@ export class Bot<S = Record<string, unknown>> {
   command<const D extends BotCommandDefinition>(
     command: D,
     fn: CommandHandler<NoInfer<D>, S>,
-    options?: BotCommandOptions<S, NoInfer<D>>,
   ) {
-    this.#handlers.command(command, fn, options);
+    // Never silently discard a legacy access check in JavaScript.
+    if (arguments.length > 2)
+      throw new TypeError(
+        "Use command(definition, handler). Check access in the handler or middleware.",
+      );
+    this.#handlers.command(command, fn);
     return this;
   }
 
@@ -281,9 +283,6 @@ export class Bot<S = Record<string, unknown>> {
   }
   syncHistory() {
     return this.#ready().syncHistory();
-  }
-  syncCommands() {
-    return this.#ready().syncCommands();
   }
   discoverCommands(options: DiscoverCommandsOptions) {
     return this.#ready().discoverCommands(options);

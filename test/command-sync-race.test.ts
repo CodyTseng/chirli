@@ -6,6 +6,7 @@ import {
   nsecSigner,
   type Transport,
 } from "../src/index.js";
+import { CommandCatalog } from "../src/commands.js";
 import { localNip17Identity } from "../src/protocol.js";
 import { MemoryRelay } from "../examples/_support.js";
 import { npubEncode } from "nostr-tools/nip19";
@@ -64,13 +65,13 @@ for (const initial of [false, true])
         { command: "first", scopes: [`kind:${firstKind}`] },
         () => {},
       );
-      const first = bot.syncCommands();
+      const first = bot.flushAnnouncements();
       await waiting;
       bot.command({ command: "second", scopes: [`kind:${secondKind}`] }, () => {
         calls++;
       });
-      const second = bot.syncCommands();
-      assert.equal(first, second);
+      const second = bot.flushAnnouncements();
+
       let complete = false;
       void second.then(() => {
         complete = true;
@@ -78,12 +79,7 @@ for (const initial of [false, true])
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(complete, false);
       release();
-      const result = await second;
-      assert.deepEqual(result, {
-        added: ["first", "second"],
-        updated: [],
-        removed: [],
-      });
+      await Promise.all([first, second]);
       const catalog = await bot.discoverCommands({
         authors: [bot.pubkey],
         relays: urls,
@@ -119,6 +115,53 @@ for (const initial of [false, true])
       wire.close();
     }
   });
+
+test("flush covers a registration at the previous catalog write boundary", async (t) => {
+  const wire = new MemoryRelay().transport();
+  let reject = false;
+  const bot = new Bot({
+    signer: nsecSigner(generateSecretKey()),
+    database: ":memory:",
+    relays: urls,
+    transport: {
+      ...wire,
+      async publish(relays, event) {
+        if (reject && event.kind === 31992) throw new Error("offline");
+        return wire.publish(relays, event);
+      },
+    },
+  });
+  try {
+    await bot.start();
+    const sync = t.mock.method(CommandCatalog.prototype, "sync");
+    bot.command({ command: "first" }, () => {});
+    const first = bot.flushAnnouncements();
+    // Resume immediately after the client consumes the first catalog result.
+    await Promise.resolve();
+    await sync.mock.calls[0].result;
+    reject = true;
+    bot.command({ command: "second" }, () => {});
+    await assert.rejects(
+      bot.flushAnnouncements(),
+      /Command publication failed/,
+    );
+    await first;
+
+    reject = false;
+    await bot.flushAnnouncements();
+    const catalog = await bot.discoverCommands({
+      authors: [bot.pubkey],
+      relays: urls,
+    });
+    assert.deepEqual(
+      catalog.commands.map((item) => item.definition.command).sort(),
+      ["first", "second"],
+    );
+  } finally {
+    await bot.close();
+    wire.close();
+  }
+});
 
 test("stop cancels the coalesced catalog synchronization without reopening subscriptions", async () => {
   const network = new MemoryRelay(),
@@ -162,7 +205,7 @@ test("stop cancels the coalesced catalog synchronization without reopening subsc
     await bot.start();
     block = true;
     bot.command({ command: "first", scopes: ["kind:1"] }, () => {});
-    const sync = bot.syncCommands(),
+    const sync = bot.flushAnnouncements(),
       rejected = assert.rejects(sync, /synchronization canceled/);
     await waiting;
     bot.command({ command: "second", scopes: ["kind:1111"] }, () => {});

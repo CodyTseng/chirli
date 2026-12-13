@@ -201,7 +201,8 @@ test("startup reconciles public definitions and withdrawals on every write relay
       ),
     );
     const count = f.network.publications.length;
-    await f.client.syncCommands();
+    await bot.stop();
+    await bot.start();
     assert.equal(
       f.network.publications.length,
       count,
@@ -295,7 +296,7 @@ test("restarting with a reduced registry withdraws commands and re-adding never 
     assert.equal(oldCalls, 1);
     assert.equal(newCalls, 1);
     bot.command(definition("runtime-added"), () => {});
-    await f.client.syncCommands();
+    await f.client.flushAnnouncements();
     assert.deepEqual(
       selectCommandDefinitions(f.network.all(), [f.identity.pubkey])
         .commands.map((item) => item.definition.command)
@@ -406,26 +407,6 @@ test("write destinations and visibility cannot be overridden by per-command opti
   const f = fixture(),
     bot = new Bot(f.client);
   try {
-    assert.throws(
-      () =>
-        bot.command(
-          {
-            command: "secret",
-            title: "secret",
-            description: "Run /secret in a private message.",
-            scopes: ["kind:14"],
-            args: z.object({
-              text: z
-                .string()
-                .optional()
-                .meta({ label: "Text", nipcdType: "text" }),
-            }),
-          },
-          () => {},
-          { publish: false } as never,
-        ),
-      /announceCommands/,
-    );
     // JavaScript callers can pass extra options, but only the first argument is read.
     const overrides = { public: false, relays: ["ws://other.invalid"] };
     Reflect.apply(f.client.registerCommandDefinition, f.client, [
@@ -691,7 +672,10 @@ test("background announcement retry does not poll a converged catalog and still 
       },
       () => {},
     );
-    await assert.rejects(f.client.syncCommands(), /Command publication failed/);
+    await assert.rejects(
+      f.client.flushAnnouncements(),
+      /Command publication failed/,
+    );
     f.network.reject = () => false;
     f.network.queries = [];
     await f.client.flushAnnouncements();
@@ -711,30 +695,10 @@ test("background announcement retry does not poll a converged catalog and still 
   }
 });
 
-test("Bot coordinates use command names and reject legacy custom identifiers in either form", async () => {
+test("Bot coordinates use command names and reject legacy custom identifiers", async () => {
   const f = fixture(),
     bot = new Bot(f.client);
   try {
-    assert.throws(
-      () =>
-        bot.command(
-          {
-            command: "ping",
-            title: "ping",
-            description: "Run /ping in a private message.",
-            scopes: ["kind:14"],
-            args: z.object({
-              text: z
-                .string()
-                .optional()
-                .meta({ label: "Text", nipcdType: "text" }),
-            }),
-          },
-          () => {},
-          { id: "custom" } as never,
-        ),
-      /Custom command id/,
-    );
     assert.throws(
       () =>
         bot.command(
@@ -881,8 +845,7 @@ test("fresh relay absence does not re-revoke confirmed cached definitions, and r
     writes,
   );
   try {
-    const result = await registry.sync([]);
-    assert.deepEqual(result, { added: [], updated: [], removed: [] });
+    await registry.sync([]);
     assert.deepEqual(network.publications, []);
     assert.ok(
       network.queries.every(
@@ -982,7 +945,8 @@ test("SQLite upgrade ignores obsolete control events and resumes supported pendi
     assert.ok(journal);
     assert.deepEqual(journal.pending, []);
     const count = network.publications.length;
-    await f.client.syncCommands();
+    await bot.stop();
+    await bot.start();
     assert.equal(network.publications.length, count);
   } finally {
     bot?.dispose();

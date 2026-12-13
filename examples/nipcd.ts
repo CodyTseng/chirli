@@ -112,7 +112,7 @@ for (const mode of ["nip4e", "nip17"] as const) {
     bot.command({ ...definition, title: "Addition" }, (ctx, args) =>
       add(ctx, args),
     );
-    await bot.syncCommands();
+    await bot.flushAnnouncements();
     const sum = (await catalog()).commands.find(
       (item) => item.definition.command === "sum",
     );

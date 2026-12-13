@@ -39,6 +39,7 @@ export type BotCommandDefinition = Omit<
   "id" | "scopes" | "title" | "description" | "args"
 > & {
   id?: never;
+  authorize?: never;
   scopes?: readonly string[];
   args?: z.ZodObject;
   title?: string;

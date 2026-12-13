@@ -9,6 +9,40 @@ import {
 } from "../src/index.js";
 import { MemoryRelay } from "../examples/_support.js";
 
+test("command rejects legacy options before registering a handler", async () => {
+  const signer = nsecSigner(generateSecretKey());
+  const bot = new Bot({ signer });
+  try {
+    const definition = { command: "secret" };
+    const handler = () => assert.fail("legacy command ran");
+    for (const options of [
+      { authorize: () => false },
+      { title: "Private" },
+      { publish: false },
+      { id: "custom" },
+      {},
+    ]) {
+      assert.throws(
+        () => Reflect.apply(bot.command, bot, [definition, handler, options]),
+        /command\(definition, handler\)/,
+      );
+    }
+    assert.throws(
+      () =>
+        Reflect.apply(bot.command, bot, [
+          { ...definition, authorize: () => false },
+          handler,
+        ]),
+      /Check access/,
+    );
+    assert.deepEqual(bot.getCommandDefinitions(), []);
+    assert.equal("syncCommands" in bot, false);
+  } finally {
+    await bot.close();
+    await signer.close();
+  }
+});
+
 test("new Bot registers commands before start and publishes discovery before subscribing", async () => {
   const relay = new MemoryRelay();
   const local = nsecSigner(generateSecretKey()),
@@ -79,6 +113,8 @@ test("new Bot registers commands before start and publishes discovery before sub
       }),
     },
     async (ctx) => {
+      authorizationChecks++;
+      if (ctx.sender !== peer.pubkey) return;
       assert.equal(
         routedMessages.at(-1),
         "/ping",
@@ -86,12 +122,6 @@ test("new Bot registers commands before start and publishes discovery before sub
       );
       await assert.rejects(bot.close(), /inside a message handler/);
       await ctx.reply("pong");
-    },
-    {
-      authorize: (ctx) => {
-        authorizationChecks++;
-        return ctx.sender === peer.pubkey;
-      },
     },
   );
   assert.throws(
@@ -123,10 +153,10 @@ test("new Bot registers commands before start and publishes discovery before sub
         text: z.string().optional().meta({ label: "Text", nipcdType: "text" }),
       }),
     },
-    () => {
-      assert.fail("An unauthorized command must not run");
+    (ctx) => {
+      if (ctx.sender === peer.pubkey) return;
+      assert.fail("Unexpected sender");
     },
-    { authorize: () => false },
   );
   bot.use(async ({ input }, next) => {
     routedMessages.push(input.text);
