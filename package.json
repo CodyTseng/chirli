@@ -1,6 +1,6 @@
 {
   "name": "chirli",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -68,7 +68,7 @@
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   },
-  "description": "A developer-controlled Nostr bot SDK for private messages and explicitly scoped kind 1/1111 public commands.",
+  "description": "A JavaScript and TypeScript framework for Nostr bots that publish events, reply in public threads and handle encrypted messages.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/CodyTseng/chirli.git"
