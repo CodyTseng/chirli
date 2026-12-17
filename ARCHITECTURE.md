@@ -75,11 +75,11 @@ By default `start()` publishes new and changed definitions and withdraws missing
 
 Startup checks the remote catalog. Runtime registrations schedule a background update. If the registry changes during a scan, the client repeats the scan with the latest definitions. `flushAnnouncements()` waits for outstanding changes or retries pending publications. Command updates do not reopen subscriptions.
 
-## Protocol and keys
+## Private messages
 
 Both modes use the signer’s identity key and accept standard and extension envelopes. Replies use the triggering seal's n key or its author's public key. Proactive sends use verified peer evidence. The mode selects the self-copy seal format and local namespace for messages, sessions, checkpoints and business work.
 
-Startup persists the signed identity declaration before publication. A failed publication can retry the same signed event. See [messaging identity](docs/KEYS.md) for upgrade behavior.
+Startup persists the signed identity declaration before publication. A failed publication can retry the same signed event.
 
 A remote signer sees NIP-44 plaintext it processes. Operational signer failures remain retryable and prevent recovery checkpoints from advancing.
 
@@ -97,7 +97,7 @@ Store applies AES-GCM when a storage key is supplied, otherwise tagged plaintext
 
 Tests cover protocol verification, persistence/restart, command reconciliation, lifecycle concurrency and application readiness. Offline examples use memory transport; loopback tests require socket binding. These checks do not establish physical-device interoperability or an independent security audit.
 
-See [API](docs/API.md), [command lifecycle](docs/NIP-CD.md), [messaging identity](docs/KEYS.md), [storage](docs/STORAGE.md) and [recovery](docs/RECOVERY.md).
+See [API](docs/API.md), [command lifecycle](docs/NIP-CD.md), [DM compatibility](docs/INTEROPERABILITY.md), [storage](docs/STORAGE.md) and [recovery](docs/RECOVERY.md).
 
 ## Sender authorization
 

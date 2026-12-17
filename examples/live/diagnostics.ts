@@ -79,7 +79,7 @@ export function diagnosticLines(
       ];
     if (error instanceof Nip4eCompatibilityError)
       return [
-        `${prefix} ${error.code}: existing encryption declaration conflicts. See docs/KEYS.md; no forced migration.`,
+        `${prefix} ${error.code}: check the account’s kind 10044 declaration. See docs/RELAYS.md.`,
       ];
     if (error instanceof SignerError)
       return [

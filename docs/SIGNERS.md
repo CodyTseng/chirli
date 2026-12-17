@@ -52,8 +52,6 @@ Supply a valid 32-byte NIP-46 client private key as `clientSecret`. Generate a d
 
 Closing releases the session without logout or deletion of remote credentials. The remote signer sees plaintext passed to its encryption/decryption methods.
 
-## Messaging keys and failures
-
-Both modes use signer NIP-44 for DMs, including messages to peers that advertise a separate key. A remote signer processes the DM plaintext.
+## Signer failures
 
 Operational failures should raise `SignerError`. They remain retryable and prevent history checkpoint advancement. Ordinary decryption errors indicate invalid ciphertext. See [interoperability](INTEROPERABILITY.md) for key selection and [security](../SECURITY.md) for remote-signer trust boundaries.

@@ -32,7 +32,6 @@ export const groups = {
     ["api", "API reference", "code", "docs/API.md"],
     ["commands", "Command definitions", "command", "docs/NIP-CD.md"],
     ["signers", "Signers", "pen", "docs/SIGNERS.md"],
-    ["keys", "Messaging keys", "key", "docs/KEYS.md"],
     ["protocols", "Interoperability", "layers", "docs/INTEROPERABILITY.md"],
   ],
   Project: [

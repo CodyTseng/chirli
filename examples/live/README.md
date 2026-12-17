@@ -77,13 +77,13 @@ Initializer generates a new nsec and storageKey into `.env.chirli` (0600), so th
 node --env-file=/absolute/path/to/.env.my-bot dist/examples/live/commands.js
 ```
 
-## Bunker and messaging identity
+## Remote signing with a bunker
 
 Set `CHIRLI_BUNKER` and `CHIRLI_BUNKER_CLIENT_KEY`, and remove `CHIRLI_NSEC` to use your remote signer. `CHIRLI_BUNKER_CLIENT_KEY` must contain a dedicated 32-byte NIP-46 client private key in hex. Generate and save it before pairing. To reconnect after a restart, keep the same client key and remove any consumed one-time `secret` parameter from the bunker URI.
 
 The signer must retain the client's authorization for identity signing and NIP-44 operations. An earlier run that already exited with an unsaved client key needs a fresh pairing URI. Handle approval in the signer or configure permissions ahead of time. A signer response that requires opening an authorization URL fails.
 
-Both modes advertise and use the signer’s account key. Keep your existing `CHIRLI_MODE` to retain access to the same local history. See [messaging identity](../../docs/KEYS.md) for upgrades.
+Both modes advertise and use the signer’s account key. Keep your existing `CHIRLI_MODE` to retain access to the same local history. See [DM compatibility](../../docs/INTEROPERABILITY.md).
 
 ## Runtime and troubleshooting
 

@@ -51,7 +51,7 @@ Call `syncHistory()` on a running Bot. It returns one result per DM relay with i
 | `aborted` | The pass was interrupted or its replica was unavailable |
 | `disabled` | Additional recovery paging is disabled |
 
-Concurrent calls share a relay's active pass. Local `bot.dmHistory()` always reports `coverage: 'local-only'` and `complete: false`. Recovery is bounded and requires the keys needed to decrypt each message. Messages encrypted only to a former separate key cannot be recovered. See [upgrading an existing account](KEYS.md#upgrading-an-existing-account).
+Concurrent calls share a relay's active pass. Local `bot.dmHistory()` always reports `coverage: 'local-only'` and `complete: false`. Recovery is bounded and requires the keys needed to decrypt each message. Messages encrypted only to a former separate key cannot be recovered.
 
 ## Startup and retries
 

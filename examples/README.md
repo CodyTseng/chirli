@@ -43,7 +43,7 @@ Build once, then run any command below. Each demo checks its own replies or othe
 | --- | --- | --- |
 | [Publish a command catalog](nipcd.ts) | `npm run example:nipcd` | Add and withdraw definitions across restarts. The catalog size changes from 2 to 1 to 2 to 0. |
 | [Use a signer](signers.ts) | `npm run example:signers` | The bot signs through a local signer. For a remote signer, see [bunker setup](../docs/SIGNERS.md#remote-bunker). |
-| [Compare messaging modes](protocol-modes.ts) | `npm run example:protocol-modes` | Run one handler with both NIP-17 and NIP-4E. |
+| [Compare messaging modes](protocol-modes.ts) | `npm run example:protocol-modes` | Try the same command in the default and compatibility modes. |
 | [Message across modes](interop.ts) | `npm run example:interop` | Two accounts using different modes exchange a command and reply. |
 
 The [demo helper](_support.ts) provides temporary accounts and an in-memory relay. The storage and command catalog demos use temporary files that they clean up. For reusable code without a runner, see [handler snippets](handlers.ts).

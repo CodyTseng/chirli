@@ -72,7 +72,7 @@ Both automatic listeners are off by default. Register handlers before starting. 
 | `blossomServers` | Ordered upload servers. Inherits the account list, then falls back to `DEFAULT_BLOSSOM_SERVERS`. Use `[]` to disable uploads |
 | `blossomDownloadOrigins` | Additional trusted HTTPS origins for uploaded blob URLs and incoming attachment downloads |
 | `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `chirli.sqlite.attachments` for an in-memory database |
-| `mode` | `nip17` (default) or `nip4e`. Both use the identity public key. The mode selects the self-copy format and local storage namespace. |
+| `mode` | `nip17` (default) or `nip4e`. Both use the account key. This setting affects self copies and local storage. See [limited NIP-4E compatibility](INTEROPERABILITY.md). |
 | `reconnect` | Retry settings or false; enabled by default |
 | `recovery` | Bounded history settings or false; enabled by default |
 | `historyLimit` | Initial per-relay giftwrap request limit; default 500 |
@@ -104,7 +104,7 @@ The live examples accept `CHIRLI_PROFILE_NAME`, `CHIRLI_PROFILE_BIO`, and `CHIRL
 
 | Method | Behavior |
 | --- | --- |
-| `start()` | Resolve the signer, announce the [identity public key](KEYS.md), sync relay lists, profile and enabled command announcements, open inboxes and retry pending deliveries. |
+| `start()` | Resolve the signer, announce the [identity public key](RELAYS.md#account-announcements), sync relay lists, profile and enabled command announcements, open inboxes and retry pending deliveries. |
 | `idle()` | Drain ordered crypto intake and currently queued handlers |
 | `requestStop()` | Request shutdown from a handler without awaiting its own drain |
 | `stop()` | Cancel subscriptions/timers/recovery and drain current work; Bot stays reusable |
@@ -198,7 +198,7 @@ Use `bot.use()` to count inputs or time `await next()` across commands and the f
 
 An uncaught business error can reach both `catch` and `onError`. A framework `InvalidArgsError` normally reaches `catch` only. Neither observer retries the handler. Chirli has no default logger. Keep message text and credentials out of diagnostics.
 
-**Migrating from the older API.** Replace `bot.observe()` and `requestTiming()` with application middleware for input counting or processing metrics. Use private history if you need to inspect what was saved. Remove the legacy `nip4eCompatibility` option from your configuration. Both modes continue to publish their messaging public key.
+**Migrating from the older API.** Replace `bot.observe()` and `requestTiming()` with application middleware for input counting or processing metrics. Use private history if you need to inspect what was saved. Remove the legacy `nip4eCompatibility` option from your configuration.
 
 ## Subscriptions and direct intake
 
@@ -436,7 +436,7 @@ Custom `Transport` supplies `query`, `subscribe`, `publish` and `close`. Direct 
 
 `MessageStorage` implements `insert(account, entry)`, `query(account, options)` and `updateState(account, id, state)`. Entries include encoded payloads and diagnostic state. `sqliteMessageStorage(path)` supplies the default indexed backend. Bot creates and closes its default instance; supplied instances remain application-owned. Internal outbox, keys and metadata always use the `database` path. See [storage](STORAGE.md) for query and failure semantics.
 
-`refreshPeer(pubkey)` refreshes the peer’s messaging key and DM relays. The Bot publishes its own identity public key on startup. See [messaging identity](KEYS.md) for how existing declarations are handled.
+`refreshPeer(pubkey)` refreshes the peer’s messaging key and DM relays. Replies use the [incoming message](INTEROPERABILITY.md) to choose the key.
 
 Exported `RelayError`, `SignerError`, `StorageEncryptionError` and `Nip4eCompatibilityError` distinguish operational failures. Relay diagnostics sanitize URLs/reasons; application error observers may still see sensitive business context. Optional timing observers cannot alter transport success. See [live diagnostics](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md#diagnose-slow-replies).
 

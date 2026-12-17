@@ -1,19 +1,13 @@
-# NIP-17 and NIP-4E interoperability
+# Direct message compatibility
 
-Both modes use the account identity for NIP-44 operations. A Bot can receive standard NIP-17 and NIP-4E messages addressed to its identity key.
+Chirli uses [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) by default. The bot uses its account key to send and receive encrypted messages. You only need to configure a [signer](SIGNERS.md) and enable `dm: true` to listen for DMs.
 
-## Key selection and envelopes
+## Limited NIP-4E support
 
-At startup, the Bot announces its inbox relays (kind `10050`) and identity public key (kind `10044`). Public giftwrap routing uses the recipient's account key. Replies follow the triggering message's verified seal. A valid `n` tag supplies the encryption key. An absent tag selects the sender's identity key, while an invalid tag causes rejection. Proactive messages use the recipient's verified declaration and authenticated seal evidence. See [relay routing](RELAYS.md) for discovery and caching.
+Chirli can exchange messages with peers that use a separate encryption key under the [NIP-4E draft](https://github.com/nostr-protocol/nips/pull/1647). The bot itself always advertises its account public key in kind `10044`. It does not create, rotate or sync separate encryption keys.
 
-- For a standard peer, the Bot uses an empty-tag seal, a randomized seal timestamp and the peer's account key.
-- For an extension peer, the seal carries the sender's identity public key in the `n` tag and uses the message timestamp. Both encryption layers target the peer's verified messaging key.
-- On receipt, the Bot verifies the wrap, seal, message hash, author and one-to-one routing before exposing text.
+- **Replying** uses the `n` tag in the message’s verified seal. If the tag is absent, Chirli uses the sender’s account key. An invalid tag causes rejection.
+- **Starting a conversation** uses the recipient’s verified declaration and previously authenticated seals. See [relay discovery](RELAYS.md).
+- **Receiving** requires a message encrypted to the bot’s account key. If a sender used an old separate key, ask them to refresh the declaration and resend.
 
-The default `nip17` mode uses standard seals for self copies. The `nip4e` mode adds the identity public key in the self-copy seal's `n` tag. Each mode retains its own local history and session namespace. See [messaging identity](KEYS.md) for account upgrades and [signers](SIGNERS.md) for key access.
-
-## References and example
-
-For the encryption key extension, see the [NIP-4E draft](https://github.com/nostr-protocol/nips/pull/1647). The standard envelope uses [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) and [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md).
-
-Run `npm run example:interop` after building for an offline mixed-mode command and reply.
+Leave `mode` at its default, `nip17`, for new bots. Both modes can talk to these peers. The `nip4e` setting adds the account public key to the seal of the bot’s own copy. Each mode stores history and sessions separately, so keep the same mode when restarting an existing bot.
