@@ -26,9 +26,9 @@ test("the tutorial runs public threads and private conversations side by side", 
     return [...md.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]);
   }
   const blocks = await snippets("docs/TUTORIAL.md");
-  assert.equal(blocks.length, 13);
-  const first = blocks.slice(0, 4).join("\n");
+  assert.equal(blocks.length, 11);
   const [
+    first,
     fallback,
     middleware,
     imports,
@@ -36,35 +36,26 @@ test("the tutorial runs public threads and private conversations side by side", 
     typed,
     save,
     greet,
+    storageKey,
     persistent,
     depth,
-  ] = blocks.slice(4);
+  ] = blocks;
   const [meetup] = await snippets("README.md");
   const [shopping] = await snippets("examples/shopping.md");
 
-  // Use the reader's package.json and the local SDK as an installed dependency.
+  // Run bot.ts with the local SDK and no project scaffolding.
   const cwd = await mkdtemp(join(tmpdir(), "chirli-tutorial-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const tutorial = await readFile(join(root, "docs/TUTORIAL.md"), "utf8");
-  const configs = [...tutorial.matchAll(/```json\s+([^`]+)```/g)];
-  assert.equal(configs.length, 2);
-  await writeFile(join(cwd, "package.json"), configs[0][1]);
-  await writeFile(join(cwd, "tsconfig.json"), configs[1][1]);
   const modules = join(cwd, "node_modules");
   await mkdir(modules);
   await symlink(root, join(modules, "chirli"), "dir");
-  for (const dep of ["nostr-tools", "zod", "@types"]) {
+  for (const dep of ["nostr-tools", "zod"]) {
     await symlink(join(root, "node_modules", dep), join(modules, dep), "dir");
   }
   const owner = generateSecretKey();
-  await writeFile(
-    join(cwd, ".env"),
-    [
-      `BOT_NSEC=${nsecEncode(generateSecretKey())}`,
-      `OWNER_NPUB=${npubEncode(getPublicKey(owner))}`,
-      `STORAGE_KEY=${randomBytes(32).toString("hex")}`,
-    ].join("\n"),
-  );
+  const botKey = nsecEncode(generateSecretKey());
+  const ownerKey = npubEncode(getPublicKey(owner));
+  const storageHex = randomBytes(32).toString("hex");
   const options = { cwd, env: {}, timeout: 15000, encoding: "utf8" as const };
   const programs = new Set<string>();
 
@@ -120,6 +111,8 @@ test("the tutorial runs public threads and private conversations side by side", 
         await peer.idle();
       }
     } finally {
+      await bot.close();
+      await signer.close();
       await peer.close();
       await sender.close();
     }
@@ -139,18 +132,19 @@ test("the tutorial runs public threads and private conversations side by side", 
         }));`
         : "";
     const entry = handlers
+      .replace("nsec1...", botKey)
+      .replace("npub1...", ownerKey)
+      .replace("your-64-random-hex-characters", storageHex)
       .replace(
         /const bot = new Bot(?:<[^>]+>)?\(\{/,
         (line) => `${line} transport: relay.transport(),`,
       )
-      .replace("await bot.start();", () => `${note}await bot.start();`)
-      .replace('await once(process, "SIGINT");', () => exchange);
+      .replace("await bot.start();", () => `${note}await bot.start();`);
     assert.ok(entry.includes("transport: relay.transport()"));
-    assert.ok(entry.includes(exchange));
-    await writeFile(join(cwd, "bot.ts"), setup + entry);
+    await writeFile(join(cwd, "bot.ts"), setup + entry + exchange);
     const [ready, ...replies] = execFileSync(
       process.execPath,
-      ["--env-file=.env", "bot.ts", ...messages],
+      ["bot.ts", ...messages],
       { ...options, env: { TEST_SENDER: nsecEncode(account) } },
     )
       .trim()
@@ -165,7 +159,7 @@ test("the tutorial runs public threads and private conversations side by side", 
     ["Hello!", "1111 Hello!", "1111 Hello!"],
   );
   assert.deepEqual(await run("/hello"), ["Hello!"]);
-  handlers = first.replace("try {", (line) => fallback + line);
+  handlers = first.replace("await bot.start();", (line) => fallback + line);
   assert.deepEqual(await run("--post", "+1", "hello", "/hello"), [
     "7 +",
     "1111 Hello!",
@@ -210,14 +204,16 @@ test("the tutorial runs public threads and private conversations side by side", 
     "Hello, Ada!",
   ]);
   assert.deepEqual(await run("/hello"), ["Hello!"]);
-  handlers = handlers.replace(typed, () => persistent);
+  handlers = handlers
+    .replace("const BOT_NSEC", (line) => storageKey + line)
+    .replace(typed, () => persistent);
   assert.deepEqual(await run("/name Ada", "/name nostr:", "/hello"), [
     "Hi, Ada!",
     usage,
     "Hello, Ada!",
   ]);
   assert.deepEqual(await run("/hello"), ["Hello, Ada!"]);
-  handlers = handlers.replace("try {", (line) => depth + line);
+  handlers = handlers.replace("await bot.start();", (line) => depth + line);
   assert.deepEqual(
     await run("--post", "/name Bob", "/hello", "/depth", "nested:/depth"),
     ["1111 Hello!", "1111 Depth: 1", "1111 Depth: 3"],
@@ -246,15 +242,33 @@ test("the tutorial runs public threads and private conversations side by side", 
     "List cleared.",
   ]);
 
-  // Type-check every step as printed, without test instrumentation.
-  let index = 0;
+  // Only the optional editor check uses Node type declarations.
+  await symlink(
+    join(root, "node_modules/@types"),
+    join(modules, "@types"),
+    "dir",
+  );
+  const files: string[] = [];
   for (const program of programs) {
-    await writeFile(join(cwd, `chapter-${index++}.ts`), program);
+    const file = `chapter-${files.length}.ts`;
+    files.push(file);
+    await writeFile(join(cwd, file), program);
   }
-  await writeFile(join(cwd, "bot.ts"), first);
   execFileSync(
     process.execPath,
-    [join(root, "node_modules/typescript/bin/tsc")],
+    [
+      join(root, "node_modules/typescript/bin/tsc"),
+      "--noEmit",
+      "--strict",
+      "--skipLibCheck",
+      "--target",
+      "ES2023",
+      "--module",
+      "ESNext",
+      "--moduleResolution",
+      "bundler",
+      ...files,
+    ],
     options,
   );
 });

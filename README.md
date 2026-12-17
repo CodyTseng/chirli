@@ -13,24 +13,20 @@ Chirli handles relay connections, signature checks and duplicate events. Use a l
 
 ## A meetup bot
 
-A community organizer wants to share the schedule in public and send directions privately. One bot handles both.
+The bot announces a meetup, answers `/when` in public or by DM, and gives directions only in private.
 
-| From an allowed account | Bot action |
-| --- | --- |
-| Reply to the bot’s post with `/when` | Post a comment with the time |
-| Reply with `+1` | Like the reply |
-| DM `/when` or `/directions` | Send an encrypted reply |
-| Ask for `/directions` in public | Stay silent |
+```sh
+npm install chirli nostr-tools
+```
 
-[Set up your TypeScript project and two accounts](docs/TUTORIAL.md#start-with-an-empty-folder) through the `.env` step. Return here and save the following as `bot.ts`. Anyone can read public replies and command descriptions. Keep real secrets out of both.
+Save this as `bot.ts`. Replace `BOT_NSEC` with a **test bot’s private key** and `OWNER_NPUB` with **your personal public key**. Never commit the filled-in file.
 
 ```ts
-import { once } from "node:events";
 import { Bot, DEFAULT_READ_RELAYS, allowlist, nsecSigner } from "chirli";
 import { decode, npubEncode } from "nostr-tools/nip19";
 
-const { BOT_NSEC, OWNER_NPUB } = process.env;
-if (!BOT_NSEC || !OWNER_NPUB) throw new Error("Set BOT_NSEC and OWNER_NPUB in .env");
+const BOT_NSEC = "nsec1...";
+const OWNER_NPUB = "npub1...";
 
 const signer = nsecSigner(BOT_NSEC);
 const owner = decode(OWNER_NPUB);
@@ -40,7 +36,7 @@ const bot = new Bot({ signer, dm: true, database: ":memory:" });
 bot.use(allowlist([owner.data]));
 
 bot.subscribe({
-  // For an existing bot, use the read relays listed in its Nostr client.
+  // Use the bot’s own read relays if it already has a list.
   relays: DEFAULT_READ_RELAYS,
   filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
 });
@@ -59,27 +55,31 @@ bot.handle(async (ctx) => {
   }
 });
 
-try {
-  await bot.start();
-  console.log("Ready:", npubEncode(bot.pubkey));
-  if (process.argv.includes("--post")) {
-    await bot.publishEvent({
-      kind: 1,
-      content: "Meetup demo. Reply /when for the time.",
-      tags: [],
-      created_at: Math.floor(Date.now() / 1000),
-    });
-  }
-  await once(process, "SIGINT");
-} finally {
-  await bot.close();
-  await signer.close();
+await bot.start();
+console.log("Ready:", npubEncode(bot.pubkey));
+
+if (process.argv.includes("--post")) {
+  await bot.publishEvent({
+    kind: 1,
+    content: "Meetup demo. Reply /when for the time.",
+    tags: [],
+    created_at: Math.floor(Date.now() / 1000),
+  });
 }
 ```
 
-If the bot already advertises read relays, [use those URLs in `bot.subscribe()`](docs/TUTORIAL.md#listen-for-public-replies) so replies reach the bot.
+If the bot already [advertises read relays](docs/RELAYS.md#account-announcements), use those URLs in `bot.subscribe()`. Run `node bot.ts --post` once to publish the announcement. On later runs, use `node bot.ts`.
 
-Run `node --env-file=.env bot.ts --post` to **publish a real note**. Open the printed `npub` in your Nostr client and reply to that note with just `/when`. Send the same command by DM and compare where each answer appears. Omit `--post` on restart to avoid another announcement.
+From your personal account, try these messages. The [allowlist](docs/ACCESS.md) limits who can trigger a reply. Anyone can read public comments and command descriptions.
+
+| Send | Result |
+| --- | --- |
+| Reply to the announcement with `/when` | A public comment with the time |
+| Reply with `+1` | A like on your reply |
+| DM `/when` or `/directions` | An encrypted reply |
+| Ask for `/directions` in public | No reply |
+
+If your editor can’t find `process`, run `npm install -D @types/node@24` for type hints. Running the bot doesn’t require this step.
 
 ## Tutorial
 

@@ -1,25 +1,19 @@
 # A shopping list bot
 
-Send one item per direct message (DM). The bot keeps a separate list of up to ten items for each allowed sender.
+Send an item by DM to add it to your list. Use `/list` to read it and `/clear` to start over.
 
-```text
-milk    → Added milk.
-bread   → Added bread.
-/list   → milk, bread
-/clear  → List cleared.
+```sh
+npm install chirli nostr-tools
 ```
 
-[Set up your TypeScript project and two accounts](../docs/TUTORIAL.md#start-with-an-empty-folder) through the `.env` step. Return here and save this as `bot.ts` and run `node --env-file=.env bot.ts`. Send `milk` from your personal account to the printed `npub`.
-
-Only your account gets replies. Lists live in memory until you stop the bot. To keep them, follow [the storage step](../docs/TUTORIAL.md#keep-a-name-across-restarts) with the session type `{ items: string[] }`. Startup may update relay lists and the public command catalog.
+Save this as `bot.ts`. Replace `BOT_NSEC` with a **test bot’s private key** and `OWNER_NPUB` with **your personal public key**. Never commit the filled-in file.
 
 ```ts
-import { once } from "node:events";
 import { Bot, allowlist, nsecSigner } from "chirli";
 import { decode, npubEncode } from "nostr-tools/nip19";
 
-const { BOT_NSEC, OWNER_NPUB } = process.env;
-if (!BOT_NSEC || !OWNER_NPUB) throw new Error("Set BOT_NSEC and OWNER_NPUB in .env");
+const BOT_NSEC = "nsec1...";
+const OWNER_NPUB = "npub1...";
 
 const signer = nsecSigner(BOT_NSEC);
 const owner = decode(OWNER_NPUB);
@@ -58,12 +52,17 @@ bot.handle(async (ctx) => {
   await ctx.reply(`Added ${item}.`);
 });
 
-try {
-  await bot.start();
-  console.log("Ready:", npubEncode(bot.pubkey));
-  await once(process, "SIGINT");
-} finally {
-  await bot.close();
-  await signer.close();
-}
+await bot.start();
+console.log("Ready:", npubEncode(bot.pubkey));
 ```
+
+Run `node bot.ts` with Node.js 24+. From your personal account, send these DMs to the printed `npub`.
+
+```text
+milk    → Added milk.
+bread   → Added bread.
+/list   → milk, bread
+/clear  → List cleared.
+```
+
+Only your account gets replies. Each allowed sender can keep up to ten items. Stopping the bot clears the lists. To save them, follow [the storage step](../docs/TUTORIAL.md#keep-a-name-across-restarts) with the session type `{ items: string[] }`. Startup can update [account announcements](../docs/RELAYS.md#account-announcements).
