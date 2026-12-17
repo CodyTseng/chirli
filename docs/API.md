@@ -1,19 +1,24 @@
 # Public API
 
-Use Node.js 24+ and ESM. Import SDK values and types from `"chirli"`. Start with the [offline tutorial](TUTORIAL.md) or the [standalone DM bot](../README.md#build-your-own-bot).
+Use this page to look up a method or option. To build a bot step by step, follow the [first bot tutorial](TUTORIAL.md). For a complete JavaScript file, see the [standalone DM bot](../README.md#a-shopping-list-bot).
+
+## Find a Bot method
 
 | Task | Entry points |
 | --- | --- |
 | Start or stop | [`new Bot(options)`](#configuration) · [`start`, `idle`, `stop`, `close`](#lifecycle) |
 | Receive an event | [`dm`, `subscribe`, `dispatch`](#subscriptions-and-direct-intake) · [Processing order](#event-processing-flow) |
 | Route input | [`bot.use`, `bot.command`, `bot.handle`](#routing-methods) · [Zod arguments](#zod-command-arguments) |
-| Restrict access | [Built-in middleware](#sender-authorization) · [Check one command](ACCESS.md#restrict-one-command) |
 | Respond | [Handler context](#handler-context) · [Files](#reply-with-a-private-or-public-file) · [Delayed actions](#replies-and-context-after-a-handler) |
 | Send without a trigger | [`send`](#sending-and-history) · [`sendFile`](#send-a-private-file) · [`publishEvent`](#publish-events-and-public-posts) |
 | Inspect state | [`dmHistory`](#local-history) · [Messages and sessions](#private-history-inspection-and-sessions) · [Errors](#processing-and-observations) |
 | Manage announcements | [Profile](#account-profile) · [Command definitions](#public-commands) · [Relay lists](RELAYS.md#account-announcements) |
 
+For **optional middleware**, import [`allowlist`](#sender-authorization) separately to restrict incoming senders. To restrict [one command](ACCESS.md#restrict-one-command), check `ctx.sender` in its handler.
+
 ## Construction
+
+Use Node.js 24+ with ES modules. This example assumes you already have the bot’s private key in `nsecFromYourSecretManager`.
 
 ```ts
 import { Bot, nsecSigner } from "chirli";
@@ -27,7 +32,15 @@ await bot.start();
 console.log(bot.pubkey);
 ```
 
-Supply a signer and choose inputs. Register handlers before starting. `bot.mode` defaults to `"nip17"`. Read `bot.pubkey` after startup. On shutdown, close the Bot before its injected resources.
+You need a signer to create a Bot. Then choose what it should receive. You can combine these inputs.
+
+| To receive | What to do | When |
+| --- | --- | --- |
+| Encrypted DMs | Set `dm: true`. Chirli [selects an inbox](RELAYS.md#how-the-bot-chooses-a-dm-inbox) automatically. | In the constructor |
+| Public events | Call [`bot.subscribe({ relays, filters })`](PUBLIC.md#public-listening-and-registration) or pass `subscriptions` to the constructor. | Before startup or after `await bot.stop()` |
+| A signed event from your app | Call [`await bot.dispatch(event)`](#dispatch-a-signed-event). For a DM, pass the signed outer envelope (kind 1059). | After `await bot.start()` |
+
+Both automatic listeners are off by default. Register handlers before starting. Read `bot.pubkey` after startup. On shutdown, close the Bot before its signer and other resources you supplied.
 
 **Shared account?** Startup treats your registered commands as the complete public catalog by default. Even an empty registry can withdraw existing definitions. Set `announceCommands: false` on instances that should leave the catalog alone. Other [account announcements](RELAYS.md#account-announcements) still run.
 
@@ -113,11 +126,47 @@ Await application-owned sends and stop/await application timers before closing B
 
 ## Event processing flow
 
-1. **Verify.** For a DM, unwrap the envelope and verify its signatures, canonical rumor ID, sender and recipient, then check its authenticated timestamp against first activation. For other signed events, verify the event and any note or comment thread structure. Relay inputs must also match the filter for the actual source relay. Direct intake skips the subscription filters. Invalid or ineligible input stops here before claims or middleware.
-2. **Claim.** Atomically insert the canonical ID in the account/mode's SQLite store: the inner rumor ID for a DM, or the signed event ID for public input. A duplicate stops before middleware. Initial public history normally stops after the ID claim, so a later live copy does not run. See [relays that omit EOSE](RELAYS.md#relays-that-omit-eose) for the local time boundary. Incoming DM recovery and live delivery use the same admission rule. Eligible outgoing self copies can populate private history without middleware.
-3. **Run middleware once.** An eligible input enters its conversation or public-root queue. Middleware runs in registration order. Put access checks first to restrict everything downstream. Returning without `next()` stops routing. If the chain throws, the error is reported through the applicable error handler. In either case the ID stays claimed; reconnect and restart do not reopen it.
-4. **Route.** When middleware reaches routing, a DM is saved to private conversation history. Public input has no stored body or conversation history. For a matching command, the SDK validates the arguments before calling the handler. The handler decides who may act. Only unmatched input reaches `handle()`. The claim is already durable, so a crash can leave a callback partially executed or prevent it from running at all.
-5. **Publish outgoing events separately.** Sends, replies and reactions are stored before publication. Startup, reconnect or `flushOutbox()` can retry that exact signed event, not the incoming callback. Relay acceptance does not confirm delivery or reading.
+For a new DM such as `/list`, Chirli checks the sender, records the message ID, runs middleware and calls the command handler. Here’s where a message can stop.
+
+| Step | What happens |
+| --- | --- |
+| 1. Verify the event | Chirli checks signatures and event IDs. DMs must pass sender, recipient and first-activation checks. Notes and comments must have valid thread structure. Relay events must match the source relay’s filters. Direct `dispatch()` skips those filters. |
+| 2. Record the ID | SQLite records the inner message ID for a DM or the signed event ID for public input, scoped to the account and mode. Duplicate IDs stop here, even after a restart. |
+| 3. Run middleware | Each conversation or public thread has its own queue. Middleware runs in registration order. Returning without `next()` stops processing before the DM enters history. |
+| 4. Choose a handler | Chirli saves the incoming DM to history. It validates arguments for a matched command and sends unmatched input to the fallback. Public input bodies stay out of local message history. |
+| 5. Send the reply | Chirli stores the outgoing event before publishing. Startup, reconnect or `flushOutbox()` can retry the same signed event. Relay acceptance doesn’t confirm that anyone received or read it. |
+
+**If a handler fails**, the ID stays recorded. A crash can prevent a handler from finishing or even starting. For work you need to retry, save a job keyed by `ctx.input.id`. Retrying a reply never runs the handler again.
+
+**During recovery**, incoming DMs follow the same rules as live messages. Eligible copies of your own sent DMs can enter history without running middleware. Initial public history normally stops after step 2, which also suppresses later live duplicates. See [relays that omit EOSE](RELAYS.md#relays-that-omit-eose).
+
+## Routing methods
+
+Use `bot.command()` for names like `/list` and `bot.handle()` for unmatched input. Use `bot.use()` for checks that should run before both.
+
+| Method | Behavior |
+| --- | --- |
+| `use(fn)` | Append middleware before message routing |
+| `command(definition, fn)` | Register a command with optional scopes and an optional typed argument schema |
+| `handle(fn)` | Register one fallback. Call the returned unsubscribe function before replacing it |
+| `catch(observer)` | Observe uncaught processing errors. See [error hooks](#processing-and-observations) |
+| `getCommandDefinitions()` | Detached snapshots of this Bot's active definitions |
+
+### Which handler runs?
+
+Chirli calls the first matching command with `(ctx, args)`. Returning early from that handler skips the fallback. If no command matches, the fallback receives `ctx` alone. See [handler context](#handler-context).
+
+When a command matches but its arguments are invalid, Chirli raises `InvalidArgsError` and skips both handlers. [Show a usage hint](TUTORIAL.md#4-arguments-and-validation).
+
+### Command names and scopes
+
+The published `d` equals the command name; custom `id` and the old string shorthand are rejected. Omit `scopes` to use `["kind:14", "kind:1", "kind:1111"]`. An explicit list replaces the defaults and must contain at least one supported kind. Duplicate kinds are rejected. Kind 15 files go through middleware and `handle()` because their content is an attachment URL.
+
+### Replies and session changes
+
+`ctx.input` and `await ctx.thread({limit})` work across private and public input. `ctx.reply()` and `ctx.react()` stay encrypted for private input and publish kind 1111 and kind 7, respectively, for public input. Use Bot methods for local private history inspection. See [public inputs and threads](PUBLIC.md) for explicit inbox configuration, target rules and coverage limits.
+
+[Session](SESSIONS.md) reads, middleware, handlers and session saves share one error boundary. `catch()` observes failures without reopening the ID, and observer failures do not replace the original error. Session writes are buffered and commit when middleware returns successfully, even after an intentional short-circuit; an uncaught exception skips the session commit.
 
 ## Handler context
 
@@ -345,28 +394,6 @@ Message list limits are 1..100, default 30. These APIs describe retained private
 
 Arbitrary external effects and session saves are not atomic; applications own idempotency.
 
-## Routing methods
-
-Every handler has a conversation-scoped `ctx.session` with `getItem`, `setItem`, `removeItem` and `clear`. See [conversation sessions](SESSIONS.md) for defaults, commit behavior, and a complete custom storage example.
-
-| Method | Behavior |
-| --- | --- |
-| `use(fn)` | Append middleware before message routing |
-| `command(definition, fn)` | Register a command with optional scopes and an optional typed argument schema |
-| `handle(fn)` | Register one fallback. Call the returned unsubscribe function before replacing it |
-| `catch(observer)` | Observe uncaught processing errors. See [error hooks](#processing-and-observations) |
-| `getCommandDefinitions()` | Detached snapshots of this Bot's active definitions |
-
-Routing calls the first matching command with `(ctx, args)`. If none matches, it calls the handler registered with `handle(ctx => …)`. Returning early from a matched handler skips the fallback. Both kinds of handler use the same context: `input`, `sender`, `conversation`, `session`, `reply`, `replyFile`, `react` and `thread`.
-
-When args is a Zod 4 object, TypeScript infers its validated output in a separate handler-only ctx.args and the existing second handler parameter. The middleware context is not mutated; its property descriptors, methods and shared session are retained on the handler view. Ordinary middleware/fallback Context has no args. Required values are present, optional values include `undefined`, and enum values use the declared choices. For a definition stored in a separate variable, use `as const satisfies BotCommandDefinition` to preserve its literal types. A dynamic definition exposes unknown argument values until narrowed.
-
-The published `d` equals the command name; custom `id` and the old string shorthand are rejected. Omit `scopes` to use `["kind:14", "kind:1", "kind:1111"]`. An explicit list replaces the defaults and must contain at least one supported kind. Duplicate kinds are rejected. Kind 15 files go through middleware and `handle()` because their content is an attachment URL.
-
-`ctx.input` and `await ctx.thread({limit})` work across private and public input. `ctx.reply()` and `ctx.react()` stay encrypted for private input and publish kind 1111 and kind 7, respectively, for public input. Use Bot methods for local private history inspection. See [public inputs and threads](PUBLIC.md) for explicit inbox configuration, target rules and coverage limits.
-
-Session load, middleware, fallback and session save share one error boundary. `catch()` observes failures without reopening the ID, and observer failures do not replace the original error. Session writes are buffered and commit when middleware returns successfully, even after an intentional short-circuit; an uncaught exception skips the session commit.
-
 ## Bot middleware
 
 Register middleware with `bot.use(fn)`. Each function receives the same `ctx` and runs in registration order before routing. Call `await next()` once to continue or return without calling it to stop.
@@ -472,11 +499,19 @@ bot.command(
 );
 ```
 
+### TypeScript inference
+
+In a command handler, `ctx.args` and the second parameter contain the same validated values. Middleware and the fallback have no `args` property. The command context keeps the middleware context’s methods, property descriptors and shared session. Required arguments are present, optional ones can be `undefined` and enums keep their declared choices. For a separately declared definition, use `as const satisfies BotCommandDefinition` to preserve literal types. Narrow unknown values from dynamic definitions before use.
+
+### Supported argument types
+
 Field names and insertion order generate NIP-CD positional names/order. `optional()` sets required=false. Labels come from field `.meta({label})`, defaulting to the name. String → word, bigint → number, boolean → bool and string enum → enum/choices are inferred. Annotate strings with `nipcdType:'text'|'pubkey'|'event'|'relay'` when needed. For address use `.meta({nipcdType:'address'})` on `z.object({kind:z.number().int(),pubkey:z.string(),identifier:z.string(),relays:z.array(z.string())})`; decoder output matches the existing CommandAddress structure. Constraints/refinements run on decoded values, including asynchronous refinements.
 
 The supported subset is deliberately bounded: top-level object with no __proto__ field, those scalar types, one optional wrapper per field, and the documented address object. Transforms/pipes, overwrites (including trim/normalize), coercion, defaults, nullable/union/lazy schemas, loose/catchall objects and arbitrary arrays/nested objects are rejected at registration. Validator exceptions are business errors, not normal schema rejection. Existing wire restrictions remain: unsigned protocol number tokens decode as bigint; required fields precede optional ones; at most one optional field; text is final. Zod min/max/refinements are local validation, not extra 31992 tags. No arbitrary transformations are inferred. Metadata should be attached to the field schema; use optional().meta(...) for optional fields.
 
 When catalog management is enabled, synchronization publishes the derived CommandArgument[] in the existing kind 31992 format; encode/decode/discovery and protocol CommandDefinition/CommandArgument stay unchanged. `getCommandDefinitions()` returns derived wire definitions, suitable for the pure `parseCommand()` helper. Old Bot args arrays must migrate to z.object; pure protocol helpers continue accepting wire arrays.
+
+### Validation errors
 
 After middleware, routing first verifies command/target/scopes, then decodes and validates. A matched command's missing/invalid/extra arguments or Zod rejection raises `InvalidArgsError` with command, category (`decode` or `validation`) and bounded safe issues containing only code and registered field path. Submitted values, custom issue messages, raw decoder reasons and arbitrary custom paths are omitted. It never falls through to plain handling. Middleware may catch around await next(); otherwise bot.catch observes it once. With neither handler, it completes silently without an automatic response or retry. An uncaught framework InvalidArgsError skips the session commit; middleware that catches and returns successfully can commit its intentional session writes. The exact framework-generated error is handled separately from application-created errors, which are reported as ordinary failures. Neither path reruns the input.
 

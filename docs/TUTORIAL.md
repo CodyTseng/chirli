@@ -1,160 +1,234 @@
-# Build your first bot
+# Build your first Chirli bot
 
-Write and test a DM command locally. Then move the same handler into an application. You need Node.js 24+ and the [Chirli checkout](https://github.com/CodyTseng/chirli).
+You'll build a bot that replies to encrypted direct messages (DMs) on Nostr. Start with one reply. Then add commands, check inputs and remember each sender’s name. You’ll edit one file, `bot.mjs`, throughout.
 
-## 1. Send a test message offline
+[First reply](#1-your-first-bot) · [Routing](#2-command-routing) · [Middleware](#3-middleware) · [Validation](#4-arguments-and-validation) · [Sessions](#5-sessions)
 
-Run `npm ci --ignore-scripts` in the repository root. Create `examples/first-bot.ts` with this code:
+## 1. Your first bot
 
-```ts
-import { createDemo } from "./_support.js";
+You need **Node.js 24+** and a Nostr client that supports NIP-17 DMs. Use your regular account to send messages. The bot gets its own account and connects to public relays automatically.
 
-const demo = createDemo<{ visits: number }>();
-const bot = demo.service;
+### Set up the accounts
 
-bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
-  await ctx.reply("pong");
+These instructions use the current [Chirli source](https://github.com/CodyTseng/chirli). In a fresh checkout, run the following commands from the repository root.
+
+```sh
+npm ci --ignore-scripts
+npm run build
+```
+
+Copy **your personal account’s public key** from your Nostr client. Use 64 lowercase hex characters. Only this account will get replies, so another bot can’t start an automatic reply loop.
+
+<details>
+<summary>My public key starts with <code>npub</code></summary>
+
+Replace `YOUR_NPUB` with your public key and run this in the same directory. Copy the hex result. Never enter a private key (`nsec`).
+
+```sh
+node --input-type=module -e 'import { decode } from "nostr-tools/nip19"; console.log(decode("YOUR_NPUB").data)'
+```
+
+</details>
+
+Replace `YOUR_PUBLIC_KEY_HEX` with that key and run this once to create a separate account for the bot.
+
+```sh
+npm run bot:init -- --file .env.tutorial --allow YOUR_PUBLIC_KEY_HEX
+```
+
+Keep `.env.tutorial` private. It contains the bot’s credentials, storage key and your public key in `CHIRLI_ALLOWLIST`. If you already created this file without `--allow`, add `CHIRLI_ALLOWLIST=YOUR_PUBLIC_KEY_HEX` to it. Use a shell without existing `CHIRLI_*` overrides.
+
+### Write the bot
+
+Create `bot.mjs` in the repository root. The checkout resolves `import ... from "chirli"` to the SDK you just built.
+
+```js
+import { once } from "node:events";
+import { Bot, allowlist, nsecSigner } from "chirli";
+import { npubEncode } from "nostr-tools/nip19";
+
+const { CHIRLI_NSEC, CHIRLI_STORAGE_KEY, CHIRLI_ALLOWLIST } = process.env;
+if (!CHIRLI_ALLOWLIST) throw new Error("Set CHIRLI_ALLOWLIST in .env.tutorial");
+
+const signer = nsecSigner(CHIRLI_NSEC);
+const bot = new Bot({
+  signer,
+  dm: true,
+  storageKey: Buffer.from(CHIRLI_STORAGE_KEY, "hex"),
 });
+bot.use(allowlist(CHIRLI_ALLOWLIST.split(",")));
 
 bot.handle(async (ctx) => {
-  await ctx.reply("Try /ping");
+  if (ctx.input.kind !== 14) return;
+  await ctx.reply("Message received.");
 });
 
 try {
-  await demo.start();
-  console.log(await demo.request("/ping"));
-  console.log(await demo.request("hello"));
+  await bot.start();
+  console.log("Ready:", npubEncode(bot.pubkey));
+  await once(process, "SIGINT");
 } finally {
-  await demo.close();
+  await bot.close();
+  await signer.close();
 }
 ```
 
-Build and run from the repository root. Repeat these two commands after each edit.
+1. **Create the bot.** The signer uses the bot’s private key. `dm: true` turns on incoming DMs. Chirli uses the account’s advertised inbox or [default public relays](RELAYS.md#how-the-bot-chooses-a-dm-inbox). The storage key encrypts saved messages and sessions.
+2. **Choose who can use the bot.** `allowlist` checks the verified sender before any command or handler runs.
+3. **Register a handler.** Chirli calls this function for each unmatched message. Its context, `ctx`, gives you the message and a way to reply. Kind `14` means a text DM. The guard skips files.
+4. **Start listening.** `bot.start()` connects to relays. Ctrl+C closes the bot and signer.
+
+### Send your first DM
+
+Startup can update [account announcements](RELAYS.md#account-announcements) and replace the public command catalog. Use the dedicated account created above.
 
 ```sh
-npm run build
-node dist/examples/first-bot.js
+node --env-file=.env.tutorial bot.mjs
 ```
 
-You should see `pong` followed by `Try /ping`. The first input matches the command. The second reaches the fallback.
+Wait for `Ready:`. Copy the printed `npub` into your Nostr client and send `Anyone there?` from the personal account you allowed. You should receive `Message received.` in the same private conversation.
 
-[`createDemo`](https://github.com/CodyTseng/chirli/blob/main/examples/_support.ts) is a checkout-only helper. It provides two disposable accounts and an in-memory relay. `demo.start()` starts both Bots, and `demo.request(text)` sends a real encrypted DM and expects exactly one reply. Your application will create its own `Bot` instead.
+**After each edit**, press Ctrl+C and rerun the same command. Send a fresh DM after the bot is ready. You only need to rebuild if you change the SDK itself.
 
-## 2. Add a command
+## 2. Command routing
 
-Add this import at the top of the file:
+Send `/hello`. Right now you get the same reply as for ordinary text. Give that message its own handler.
 
-```ts
-import { npubEncode } from "nostr-tools/nip19";
-```
+In `bot.mjs`, add this block before `bot.handle(...)`. Keep the original handler.
 
-Insert the handler before the `try` block:
-
-```ts
+```js
 bot.command({ command: "hello", scopes: ["kind:14"] }, async (ctx) => {
-  await ctx.reply(`Hello, nostr:${npubEncode(ctx.sender)}!`);
+  await ctx.reply("Hello!");
 });
 ```
 
-Change `demo.request("hello")` to `demo.request("/hello")`. Run again. The greeting includes the sender's public identity. The command name in code has no slash. The message must include it.
+Restart the bot and send these three DMs in order.
 
-### Validate command parameters with Zod
+| Message | Reply | Why |
+| --- | --- | --- |
+| `/hello` | `Hello!` | The command name and input kind match. |
+| `hello` | `Message received.` | Ordinary text goes to the fallback. |
+| `/unknown` | `Message received.` | No command has that name, so the fallback runs. |
 
-Add these imports at the top of the file.
+Register the name without the slash. `scopes` limits where the command can run. Here it accepts text DMs only. Receiving messages is a separate choice, made with `dm: true` when creating the Bot.
 
-```ts
-import { InvalidArgsError } from "chirli";
-import { randomInt } from "node:crypto";
-import { bigint, object } from "zod";
-```
+Chirli checks commands first, even if you register the fallback first. A matching command handles the message once. You can register many commands and one fallback.
 
-Add the following before the `try` block. Middleware runs before command routing even if you register it after a command.
+## 3. Middleware
 
-```ts
+The [allowlist](ACCESS.md) from chapter 1 is **middleware**, a function that runs before routing. Add a second rule to reject long messages across all handlers.
+
+Insert this block after `bot.use(allowlist(...))` and before the first `bot.command(...)` in `bot.mjs`.
+
+```js
 bot.use(async (ctx, next) => {
-  try {
-    await next();
-  } catch (error) {
-    if (!(error instanceof InvalidArgsError) || error.command !== "roll") {
-      throw error;
-    }
-    await ctx.reply("Usage: /roll <1..20>");
+  if (ctx.input.kind === 14 && ctx.input.text.length > 40) {
+    await ctx.reply("Please shorten your message.");
+    return;
   }
+  await next();
 });
+```
 
+Restart the bot. Send `/hello` to check that the command still works. Then send `/hello this message is longer than forty characters.` The reply should be `Please shorten your message.` The middleware stopped the message before the command parser saw it.
+
+```text
+Incoming DM
+  └─ Middleware
+       ├─ Stops here → no handler runs
+       └─ Calls next() → matching command or fallback
+```
+
+Call `await next()` once to pass control on. Code after it runs when the downstream work finishes successfully. If you reply and want to stop, return without calling `next()`.
+
+Order matters. Keeping the allowlist first means an unknown sender won’t even get the length warning.
+
+## 4. Arguments and validation
+
+Add `/name Ada`. Accept one word of 1 to 20 characters. If the name is missing, empty or too long, show the sender how to try again.
+
+Add these imports at the **top of `bot.mjs`**. Zod is a library for describing valid input. The checkout already includes it.
+
+```js
+import { InvalidArgsError } from "chirli";
+import { z } from "zod";
+```
+
+Add the command and an error handler just before `bot.handle(...)`.
+
+```js
 bot.command(
   {
-    command: "roll",
+    command: "name",
     scopes: ["kind:14"],
-    args: object({ sides: bigint().min(1n).max(20n) }),
+    args: z.object({ name: z.string().min(1).max(20) }),
   },
-  async (ctx, { sides }) => {
-    const rolled = randomInt(1, Number(sides) + 1);
-    await ctx.reply(`Rolled ${rolled} on a ${sides}-sided die.`);
+  async (ctx, { name }) => {
+    await ctx.reply(`Hi, ${name}!`);
   },
 );
-```
 
-Try each input by changing the last `demo.request(...)` call.
-
-| Input | Expected reply |
-| --- | --- |
-| `/roll 6` | A roll between 1 and 6 |
-| `/roll`, `/roll invalid` or `/roll 21` | `Usage: /roll <1..20>` |
-| `roll 6` | `Try /ping` |
-
-Chirli decodes unsigned integers as `bigint` before validation. A matched command with invalid arguments skips both its handler and the fallback. The middleware above supplies the usage reply. For a restricted bot, [check the sender](ACCESS.md) before sending usage replies. [Argument rules](API.md#zod-command-arguments)
-
-## 3. Persist conversation state
-
-The `visits` type in step 1 describes the session. Register this command before the `try` block:
-
-```ts
-bot.command({ command: "visit", scopes: ["kind:14"] }, async (ctx) => {
-  const visits = ((await ctx.session.getItem("visits")) ?? 0) + 1;
-  ctx.session.setItem("visits", visits);
-  await ctx.reply(`Visit ${visits}`);
+bot.catch(async (error, ctx) => {
+  if (error instanceof InvalidArgsError && error.command === "name") {
+    await ctx.reply("Usage: /name <one word, up to 20 characters>");
+  }
 });
 ```
 
-Replace the two `console.log` calls with:
+Restart the bot and compare the replies to these messages.
 
-```ts
-console.log(await demo.request("/visit"));
-console.log(await demo.request("/visit"));
+| Message | What happens |
+| --- | --- |
+| `/name Ada` | Chirli passes the validated value `Ada` to the handler. It replies `Hi, Ada!` |
+| `/name` or `/name Ada Lovelace` | The command matches, but an argument is missing or extra. Only the usage hint is sent. |
+| `/names` | This command is unknown. The fallback replies `Message received.` |
+| `/hello` | Still replies `Hello!` The name belongs to the previous message. |
+
+Chirli validates arguments **before** calling the command handler. Invalid arguments skip the fallback too. Without an error handler, the sender would get no hint. Use [argument types](API.md#supported-argument-types) to accept other values such as numbers or a final phrase with spaces.
+
+## 5. Sessions
+
+How can `/hello` use the name from an earlier message? A variable shared by the whole bot would mix up different senders. A **session** keeps values for one conversation.
+
+In the `/name` handler, insert this line immediately before its reply.
+
+```js
+ctx.session.setItem("name", name);
 ```
 
-You should see `Visit 1` and `Visit 2`. A fresh run starts over because the demo lives in memory. For a close-and-reopen example, run `npm run example:storage`.
+In the `/hello` handler, replace `await ctx.reply("Hello!");` with these two lines.
 
-Session changes commit when processing succeeds. An uncaught handler error discards them. Each DM conversation has separate state. [Sessions and custom storage](SESSIONS.md)
+```js
+const name = await ctx.session.getItem("name");
+await ctx.reply(name ? `Hello, ${name}!` : "Hello!");
+```
 
-## 4. Move the handlers into an application
+Restart the bot. In the same DM conversation, try the following sequence.
 
-Choose one of the two paths below. Use a dedicated account. Startup publishes the registered definitions by default and can withdraw missing commands. [Command ownership](NIP-CD.md#automatic-startup-reconciliation)
+| Send | Expected reply |
+| --- | --- |
+| `/name Ada` | `Hi, Ada!` |
+| `/hello` | `Hello, Ada!` |
+| `/name` | A usage hint |
+| `/hello` | `Hello, Ada!` |
 
-### Use the live example
+The invalid command never reached the write. Chirli saves [session changes](SESSIONS.md) when processing succeeds.
 
-1. Open `examples/live/commands.ts`. Add the `import` statements from step 2 **at the top of the file**, alongside the existing imports.
-2. Inside the `runLive` callback, add only the new `bot.use(...)` and `bot.command(...)` calls. Keep the existing `/ping` and fallback. The runner handles startup and shutdown.
-3. For `/visit`, change `runLive(` to `runLive<{ visits: number }>(` and add the step 3 command in the same callback.
+**Check persistence.** Stop the bot with Ctrl+C. Start it again from the same directory using the same `.env.tutorial`. Send `/hello` from the same account. You should still receive `Hello, Ada!` because Chirli reads that conversation’s session from `chirli.sqlite`. Keep the database and its storage key together when moving the bot.
 
-Run `npm run build`. Before going online, check the [credentials and relay settings](https://github.com/CodyTseng/chirli/blob/main/examples/live/README.md). Then run `npm run bot:commands` and send a fresh DM to the printed npub. Reuse the same account, database, mode and storage key to keep the count across restarts.
+## Where to go next
 
-### Use your own application
-
-Start with the [standalone bot](../README.md#build-your-own-bot). Install `zod@4` for `/roll` and `nostr-tools` for `/hello` as direct dependencies. Add the step 2 imports at the top of the file and the new registrations before `await bot.start()`. Keep just one `ping` and one `handle()`. In TypeScript, use `new Bot<{ visits: number }>(...)` for the same session type.
-
-### Install this checkout
-
-Run `npm run pack:release` in the Chirli repository. It builds and checks a local `chirli-<version>.tgz` without publishing it. From your application directory run `npm install /absolute/path/to/chirli-<version>.tgz`, substituting the actual path and filename. Import from `"chirli"`. The package excludes the demo helpers.
+- [Public notes and comments](PUBLIC.md) explains subscriptions, command targets and public replies.
+- [Sending and history](API.md#sending-and-history) shows how to send a notification when there is no incoming message to reply to.
+- [Complete examples](https://github.com/CodyTseng/chirli/blob/main/examples/README.md) include a shopping list, message history and delayed replies.
 
 ## Troubleshooting
 
 | Symptom | Check first |
 | --- | --- |
-| Startup fails before the ready message | Check the signer and relay settings. By default [command sync](NIP-CD.md#automatic-startup-reconciliation) needs every write relay. |
-| No DM arrives | Set `dm: true`. Check the [relay list](RELAYS.md) and send a new DM after startup. [Earlier messages](RECOVERY.md#live-messages-and-recovered-history) may predate activation. |
+| A command gets no reply | Check that middleware calls `next()`. For invalid arguments, check `bot.catch()`. |
+| Startup fails | Check the signer and relay settings. By default [command sync](NIP-CD.md#automatic-startup-reconciliation) needs every write relay. |
+| No DM arrives | Check that `CHIRLI_ALLOWLIST` contains the sending account’s hex public key. Then check `dm: true` and [inbox relays](RELAYS.md). Send a new DM after startup. [Earlier messages](RECOVERY.md#live-messages-and-recovered-history) may predate activation. |
 | A public command never runs | Check the [subscription, target and scopes](PUBLIC.md#public-listening-and-registration). A `readRelays` list alone opens no listener. |
-| `dispatch()` returns `"queued"` but work is unfinished | Call `await bot.idle()` outside handlers to drain queued work. Check middleware and [error callbacks](API.md#processing-and-observations). |
-| A repeated event does nothing | Its ID may already be claimed, even after a failure. Send a fresh event to test again. Persist your own job for business retries. |
+| A repeated event does nothing | Chirli records the ID before middleware. Even after a failure, the same ID won’t run twice. Save your own job for business retries. |
 | A send returns `"pending"` | Call `await bot.flushOutbox()` to retry the original signed message. Calling `send()` again creates a new one. |
