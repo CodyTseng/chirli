@@ -7,81 +7,127 @@ In this lesson you’ll write one handler for `/hello` and try it in two convers
 | In an encrypted direct message (DM) | In the same private conversation |
 | As a reply to the bot’s public post | In a public comment under your reply |
 
-Keep editing one file, `bot.mjs`. Next you’ll [route commands](#2-command-routing), [check access](#3-middleware), [validate arguments](#4-arguments-and-validation), [remember a name privately](#5-sessions) and [read public threads](#6-thread-context).
-
 ## 1. Your first bot
 
-Use **Node.js 24+** and a Nostr client that supports NIP-17 DMs, notes and NIP-22 comments. Chirli connects to public relays for you.
+You need **Node.js 24+**, a text editor and a Nostr client that supports encrypted DMs (NIP-17) and public comments (NIP-22). Chirli connects to public relays.
+
+### Start with an empty folder
+
+In your editor, create a folder called `my-bot`. Open it and create a file named `package.json` with these contents.
+
+```json
+{
+  "private": true,
+  "type": "module"
+}
+```
+
+`private` prevents accidental publication to npm. `type` lets you use `import` and top-level `await` in `bot.ts`.
+
+Open a terminal in `my-bot` and install the dependencies.
+
+```sh
+npm install chirli nostr-tools
+npm install -D typescript @types/node
+```
+
+Chirli runs the bot. `nostr-tools` reads and displays Nostr public keys. The second command installs TypeScript and Node types for your editor.
+
+Create `tsconfig.json` next to `package.json`. This tells TypeScript to use Node’s module rules and check your code without writing JavaScript files.
+
+```json
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "target": "ES2023",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  }
+}
+```
 
 ### Set up the accounts
 
-These instructions use the current [Chirli source](https://github.com/CodyTseng/chirli). In a fresh checkout, run the following commands from the repository root.
+Use a dedicated bot account in your Nostr client. If you need one, create it in the client. Keep your personal account for testing.
 
-```sh
-npm ci --ignore-scripts
-npm run build
+Create `.gitignore` in `my-bot` so your secrets and local data stay out of Git.
+
+```text
+.env
+chirli.sqlite*
+node_modules/
 ```
 
-Copy **your personal account’s public key** from your Nostr client. Use 64 lowercase hex characters. Only this account will get replies, so another bot can’t start an automatic reply loop.
+Next, create `.env` beside `package.json`. Replace both placeholders with values from your Nostr client.
 
-<details>
-<summary>My public key starts with <code>npub</code></summary>
-
-Replace `YOUR_NPUB` with your public key and run this in the same directory. Copy the hex result. Never enter a private key (`nsec`).
-
-```sh
-node --input-type=module -e 'import { decode } from "nostr-tools/nip19"; console.log(decode("YOUR_NPUB").data)'
+```dotenv
+BOT_NSEC=nsec1...
+OWNER_NPUB=npub1...
 ```
 
-</details>
+- `BOT_NSEC` is the **bot’s private key**. It lets Chirli sign events and decrypt messages. Never use your personal private key here or share this file.
+- `OWNER_NPUB` is **your personal public key**. The bot will only answer you. Paste the `npub` as it appears in your client.
 
-Replace `YOUR_PUBLIC_KEY_HEX` with that key and run this once to create a separate account for the bot.
+### Create the bot
 
-```sh
-npm run bot:init -- --file .env.tutorial --allow YOUR_PUBLIC_KEY_HEX
-```
+Create `bot.ts` in the same folder. You’ll build this file in four parts. Start by reading the two keys from `.env`.
 
-Keep `.env.tutorial` private. It contains the bot’s credentials, storage key and your public key in `CHIRLI_ALLOWLIST`. If you already created this file without `--allow`, add `CHIRLI_ALLOWLIST=YOUR_PUBLIC_KEY_HEX` to it. Use a shell without existing `CHIRLI_*` overrides.
-
-### Write the bot
-
-Create `bot.mjs` in the repository root. Your checkout resolves the import from `"chirli"` to the SDK you just built.
-
-```js
+```ts
 import { once } from "node:events";
 import { Bot, DEFAULT_READ_RELAYS, allowlist, nsecSigner } from "chirli";
-import { npubEncode } from "nostr-tools/nip19";
+import { decode, npubEncode } from "nostr-tools/nip19";
 
-const { CHIRLI_NSEC, CHIRLI_STORAGE_KEY, CHIRLI_ALLOWLIST } = process.env;
-if (!CHIRLI_ALLOWLIST) throw new Error("Set CHIRLI_ALLOWLIST in .env.tutorial");
+const { BOT_NSEC, OWNER_NPUB } = process.env;
+if (!BOT_NSEC || !OWNER_NPUB) throw new Error("Set BOT_NSEC and OWNER_NPUB in .env");
 
-const signer = nsecSigner(CHIRLI_NSEC);
-const bot = new Bot({
-  signer,
-  dm: true,
-  storageKey: Buffer.from(CHIRLI_STORAGE_KEY, "hex"),
-});
+const signer = nsecSigner(BOT_NSEC);
+const owner = decode(OWNER_NPUB);
+if (owner.type !== "npub") throw new Error("Expected your public npub");
+
+const bot = new Bot({ signer, dm: true, database: ":memory:" });
+bot.use(allowlist([owner.data]));
+```
+
+The signer gives the bot its identity. `dm: true` opens its private inbox. We keep data in memory for now. The [allowlist](ACCESS.md) checks the sender before any handler runs. `decode` gives it the public key in the format it expects.
+
+### Listen for public replies
+
+Append this block to `bot.ts`. It listens for notes (kind 1) and comments (kind 1111) that tag the bot’s public key.
+
+```ts
 bot.subscribe({
+  // For an existing bot, use the read relays listed in its Nostr client.
   relays: DEFAULT_READ_RELAYS,
   filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
 });
-bot.use(allowlist(CHIRLI_ALLOWLIST.split(",")));
+```
 
+**Choose where to listen.** If the bot has no relay list yet, keep `DEFAULT_READ_RELAYS`. Otherwise, open the bot account’s relay settings in your Nostr client. Replace `DEFAULT_READ_RELAYS` in `bot.subscribe()` with the URLs marked for reading, including those used for both reading and writing. For example, use `relays: ["wss://read.example"],` with your own URL. Remove the unused `DEFAULT_READ_RELAYS` import.
+
+Other clients use the bot’s [advertised read relays](RELAYS.md#account-announcements) to deliver public replies. Chirli reuses an existing read list at startup, but `subscribe()` listens only on the URLs you give it.
+
+A reply in a Nostr client usually adds the `p` tag for you. Typing a username alone may leave it out.
+
+### Answer a command
+
+Append the handler below. Chirli calls it when an allowed sender sends `/hello`. The context, `ctx`, tells `reply()` where to answer. A private message gets an encrypted reply. A public reply gets a public comment.
+
+```ts
 bot.command({ command: "hello" }, async (ctx) => {
   await ctx.reply("Hello!");
 });
+```
 
+### Start and stop the bot
+
+Finish `bot.ts` with this block. `start()` connects to relays and activates both listeners. It can also update the bot’s [account announcements](RELAYS.md#account-announcements) and public command catalog. Pressing Ctrl+C sends `SIGINT`, so the program closes the bot and signer.
+
+```ts
 try {
   await bot.start();
   console.log("Ready:", npubEncode(bot.pubkey));
-  if (process.argv.includes("--post")) {
-    await bot.publishEvent({
-      kind: 1,
-      content: "Bot demo. Reply /hello to say hi.",
-      tags: [],
-      created_at: Math.floor(Date.now() / 1000),
-    });
-  }
   await once(process, "SIGINT");
 } finally {
   await bot.close();
@@ -89,33 +135,32 @@ try {
 }
 ```
 
-### Two inputs, one handler
+Save `bot.ts`. Your project should now look like this, excluding installed dependencies and the lockfile.
 
-- **Private messages.** `dm: true` opens the bot’s [DM inbox](RELAYS.md#how-the-bot-chooses-a-dm-inbox). Chirli decrypts the message and verifies the sender.
-- **Public posts.** `bot.subscribe()` registers a filter for notes (kind 1) and comments (kind 1111) tagged with the bot’s public key. `#p` matches a lowercase `p` tag in the event. Typing a username alone may not add that tag.
+```text
+my-bot/
+├── package.json
+├── tsconfig.json
+├── .gitignore
+├── .env
+└── bot.ts
+```
 
-Both paths pass through the optional `allowlist` middleware. For an allowed sender, `bot.command()` routes `/hello` to a function called a handler. Its context, `ctx`, carries the original event. **`ctx.reply()` encrypts a DM reply and publishes a threaded comment for public input.** The storage key protects local data. It cannot make a public conversation private.
+Run this in `my-bot`. Node reads `.env` and runs the TypeScript file directly.
+
+```sh
+node --env-file=.env bot.ts
+```
 
 ### Try both conversations
 
-Run this once to **publish a real note** from the dedicated bot account. The `--post` flag tells this script to call `bot.publishEvent()` after startup. Startup can also update [account announcements](RELAYS.md#account-announcements) and replace the public command catalog.
+Wait for `Ready: npub1...`. That is the bot’s public address.
 
-```sh
-node --env-file=.env.tutorial bot.mjs --post
-```
+1. **Prepare a public post.** In your Nostr client, use the bot account to post “Reply /hello to say hi.” You can also use an existing note by the bot.
+2. **Send a DM.** Switch to your personal account. Find the bot by its printed `npub`, send `/hello` privately and look for `Hello!` in the chat.
+3. **Reply in public.** From the same personal account, reply to the bot’s note with just `/hello`. Keep the bot as the only tagged recipient. Anyone reading the thread can see the comment `Hello!` under your reply.
 
-Sign in to your Nostr client with the personal account you allowed. Search for the bot using the printed `npub`.
-
-1. **Send a DM.** Start a private conversation with the bot and send `/hello`. Look for `Hello!` in that chat.
-2. **Reply in public.** Find “Bot demo. Reply /hello to say hi.” on the bot’s profile. Reply directly with just `/hello`. Keep the bot as the only tagged recipient. Look for `Hello!` under your reply. Anyone reading the thread can see it.
-
-**After each edit**, stop with Ctrl+C and restart without `--post`. Wait for `Ready:` and send a new reply. Old posts from the initial relay history normally do not run handlers.
-
-```sh
-node --env-file=.env.tutorial bot.mjs
-```
-
-**Building your own bot?** Both listeners are off by default. For DMs alone, remove `bot.subscribe(...)` and omit `--post`. For public posts alone, remove `dm: true`. Keep both for the rest of this tutorial.
+Keep editing the same `bot.ts` in the next chapters. After each edit, stop with Ctrl+C, rerun `node --env-file=.env bot.ts` and send a fresh message. Earlier replies normally do not trigger handlers on startup.
 
 ## 2. Command routing
 
@@ -123,7 +168,7 @@ node --env-file=.env.tutorial bot.mjs
 
 Reply to the same note with `+1`. Nothing happens yet. The subscription accepts the event, but it matches no command. Add one fallback after the `/hello` registration and before `try`.
 
-```js
+```ts
 bot.handle(async (ctx) => {
   if ([1, 1111].includes(ctx.input.kind) && ctx.input.text === "+1") {
     await ctx.react();
@@ -154,9 +199,9 @@ Send `hello` without the slash in each conversation. Only the DM gets a text rep
 
 The [allowlist](ACCESS.md) from chapter 1 is **middleware**, a function that runs before routing. Add a second rule to reject long text DMs before they reach any handler. Leave public posts alone.
 
-Insert this block after `bot.use(allowlist(...))` and before the first `bot.command(...)` in `bot.mjs`.
+Insert this block after `bot.use(allowlist(...))` and before the first `bot.command(...)` in `bot.ts`.
 
-```js
+```ts
 bot.use(async (ctx, next) => {
   if (ctx.input.kind === 14 && ctx.input.text.length > 40) {
     await ctx.reply("Please shorten your message.");
@@ -183,16 +228,22 @@ Order matters. Keeping the allowlist first means an unknown sender won’t even 
 
 Add a DM-only command, `/name Ada`. Accept one word of 1 to 20 characters. If the name is missing, empty or too long, show the sender how to try again.
 
-Add these imports at the **top of `bot.mjs`**. Zod is a library for describing valid input. The checkout already includes it.
+Install Zod to describe the input your command accepts.
 
-```js
+```sh
+npm install zod@4
+```
+
+Add these imports at the **top of `bot.ts`**.
+
+```ts
 import { InvalidArgsError } from "chirli";
 import { z } from "zod";
 ```
 
 Add the command and an error handler just before `bot.handle(...)`.
 
-```js
+```ts
 bot.command(
   {
     command: "name",
@@ -226,15 +277,21 @@ Chirli validates arguments **before** calling the command handler. Invalid argum
 
 How can `/hello` use the name from an earlier message? A variable shared by the whole bot would mix up different senders. A **session** keeps values for one conversation.
 
+Replace the `const bot = new Bot(...)` line with the following. The type tells TypeScript that the session key `name` holds a string. Keep the allowlist on the next line.
+
+```ts
+const bot = new Bot<{ name: string }>({ signer, dm: true, database: ":memory:" });
+```
+
 In the `/name` handler, insert this line immediately before its reply.
 
-```js
+```ts
 ctx.session.setItem("name", name);
 ```
 
 In the `/hello` handler, replace `await ctx.reply("Hello!");` with these two lines.
 
-```js
+```ts
 const name = await ctx.session.getItem("name");
 await ctx.reply(name ? `Hello, ${name}!` : "Hello!");
 ```
@@ -250,9 +307,26 @@ Restart the bot. In the same DM conversation, try the following sequence.
 
 The invalid command never reached the write. Chirli saves [session changes](SESSIONS.md) when processing succeeds.
 
-**Check persistence.** Stop the bot with Ctrl+C. Start it again from the same directory using the same `.env.tutorial`. Send `/hello` from the same account. You should still receive `Hello, Ada!` because Chirli reads that conversation’s session from `chirli.sqlite`. Keep the database and its storage key together when moving the bot.
-
 **Check privacy.** Now reply to the public post with `/hello`. You should see `Hello!`, without Ada. A public session belongs to a thread and may be shared by multiple authors. A private session belongs to one conversation. Never ask someone to put personal data in a public command.
+
+### Keep a name across restarts
+
+Right now the name disappears when the process stops. To save it on disk, add `STORAGE_KEY` to `.env`. Use a password manager to supply **64 random hexadecimal characters** (32 bytes). Keep this separate from the bot’s private key.
+
+Replace the `const bot = new Bot...` line again. Omitting `database` selects the default `chirli.sqlite` file. The storage key encrypts local message and session payloads.
+
+```ts
+const key = process.env.STORAGE_KEY;
+if (!key || !/^[0-9a-f]{64}$/i.test(key)) throw new Error("Check STORAGE_KEY");
+
+const bot = new Bot<{ name: string }>({
+  signer,
+  dm: true,
+  storageKey: Buffer.from(key, "hex"),
+});
+```
+
+Restart and send `/name Ada` again. Stop with Ctrl+C, restart from the same folder and send `/hello` privately. This time you should still see `Hello, Ada!`. Keep the database and storage key together when moving the bot.
 
 ## 6. Thread context
 
@@ -260,7 +334,7 @@ How far down a discussion did someone ask a question? A session holds values you
 
 Add this command before the startup block.
 
-```js
+```ts
 bot.command(
   { command: "depth", scopes: ["kind:1", "kind:1111"] },
   async (ctx) => {
@@ -270,7 +344,7 @@ bot.command(
 );
 ```
 
-Restart without `--post`. Reply `/depth` directly to the bot’s original note. Expect `Depth: 1`. Reply `/depth` to the bot’s answer. If the bot is still the only tagged recipient and the relays return the full chain, expect `Depth: 3`.
+Restart the bot. Reply `/depth` directly to the bot’s original note. Expect `Depth: 1`. Reply `/depth` to the bot’s answer. If the bot is still the only tagged recipient and the relays return the full chain, expect `Depth: 3`.
 
 ```text
 Bot’s note
@@ -294,7 +368,7 @@ The result excludes the triggering command and other branches. A missing parent 
 | --- | --- |
 | A command gets no reply | Check that middleware calls `next()`. For invalid arguments, check `bot.catch()`. |
 | Startup fails | Check the signer and relay settings. By default [command sync](NIP-CD.md#automatic-startup-reconciliation) needs every write relay. |
-| No DM arrives | Check that `CHIRLI_ALLOWLIST` contains the sending account’s hex public key. Then check `dm: true` and [inbox relays](RELAYS.md). Send a new DM after startup. [Earlier messages](RECOVERY.md#live-messages-and-recovered-history) may predate activation. |
+| No DM arrives | Check that `OWNER_NPUB` is the sending account’s public key. Then check `dm: true` and [inbox relays](RELAYS.md). Send a new DM after startup. [Earlier messages](RECOVERY.md#live-messages-and-recovered-history) may predate activation. |
 | A public command never runs | Check the [subscription, target and scopes](PUBLIC.md#public-listening-and-registration). Check that your client publishes to a relay the bot listens on and displays kind 1111 comments. A `readRelays` list alone opens no listener. |
 | A repeated event does nothing | Chirli records the ID before middleware. Even after a failure, the same ID won’t run twice. Save your own job for business retries. |
 | A send returns `"pending"` | Call `await bot.flushOutbox()` to retry the original signed message. Calling `send()` again creates a new one. |

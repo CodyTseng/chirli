@@ -1,6 +1,6 @@
 # Public API
 
-Use this page to look up a method or option. Follow the [first bot tutorial](TUTORIAL.md) to handle DMs and public posts together. For a complete JavaScript file, see the [meetup bot](../README.md#a-meetup-bot).
+Use this page to look up a method or option. Follow the [first bot tutorial](TUTORIAL.md) to handle DMs and public posts together. For a complete TypeScript file, see the [meetup bot](../README.md#a-meetup-bot).
 
 ## Find a Bot method
 

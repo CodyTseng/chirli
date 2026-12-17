@@ -9,25 +9,28 @@ bread   → Added bread.
 /clear  → List cleared.
 ```
 
-[Set up a bot account and allow your own public key](../docs/TUTORIAL.md#set-up-the-accounts). Save the code below as `bot.mjs` and run `node --env-file=.env.tutorial bot.mjs`. From the account you allowed, send `milk` to the printed `npub`.
+[Set up your TypeScript project and two accounts](../docs/TUTORIAL.md#start-with-an-empty-folder) through the `.env` step. Return here and save this as `bot.ts` and run `node --env-file=.env bot.ts`. Send `milk` from your personal account to the printed `npub`.
 
-The bot connects to public relays and only replies to allowed accounts. Keep other auto-reply bots off the list to avoid reply loops. Startup can update the bot’s relay lists and public command catalog.
+Only your account gets replies. Lists live in memory until you stop the bot. To keep them, follow [the storage step](../docs/TUTORIAL.md#keep-a-name-across-restarts) with the session type `{ items: string[] }`. Startup may update relay lists and the public command catalog.
 
-```js
+```ts
 import { once } from "node:events";
 import { Bot, allowlist, nsecSigner } from "chirli";
-import { npubEncode } from "nostr-tools/nip19";
+import { decode, npubEncode } from "nostr-tools/nip19";
 
-const { CHIRLI_NSEC, CHIRLI_STORAGE_KEY, CHIRLI_ALLOWLIST } = process.env;
-if (!CHIRLI_ALLOWLIST) throw new Error("Set CHIRLI_ALLOWLIST in .env.tutorial");
+const { BOT_NSEC, OWNER_NPUB } = process.env;
+if (!BOT_NSEC || !OWNER_NPUB) throw new Error("Set BOT_NSEC and OWNER_NPUB in .env");
 
-const signer = nsecSigner(CHIRLI_NSEC);
-const bot = new Bot({
+const signer = nsecSigner(BOT_NSEC);
+const owner = decode(OWNER_NPUB);
+if (owner.type !== "npub") throw new Error("Expected your public npub");
+
+const bot = new Bot<{ items: string[] }>({
   signer,
   dm: true,
-  storageKey: Buffer.from(CHIRLI_STORAGE_KEY, "hex"),
+  database: ":memory:",
 });
-bot.use(allowlist(CHIRLI_ALLOWLIST.split(",")));
+bot.use(allowlist([owner.data]));
 
 bot.command({ command: "list", scopes: ["kind:14"] }, async (ctx) => {
   const items = (await ctx.session.getItem("items")) ?? [];

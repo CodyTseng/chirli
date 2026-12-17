@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
-  copyFile,
+  mkdir,
   mkdtemp,
   readFile,
   rm,
@@ -12,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { generateSecretKey, getPublicKey } from "nostr-tools";
+import { nsecEncode, npubEncode } from "nostr-tools/nip19";
 
 test("the tutorial runs public threads and private conversations side by side", async (t) => {
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -20,48 +23,58 @@ test("the tutorial runs public threads and private conversations side by side", 
       "\r\n",
       "\n",
     );
-    return [...md.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1]);
+    return [...md.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]);
   }
   const blocks = await snippets("docs/TUTORIAL.md");
-  assert.equal(blocks.length, 8);
-  const [first, fallback, middleware, imports, name, save, greet, depth] =
-    blocks;
+  assert.equal(blocks.length, 13);
+  const first = blocks.slice(0, 4).join("\n");
+  const [
+    fallback,
+    middleware,
+    imports,
+    name,
+    typed,
+    save,
+    greet,
+    persistent,
+    depth,
+  ] = blocks.slice(4);
   const [meetup] = await snippets("README.md");
   const [shopping] = await snippets("examples/shopping.md");
 
-  // Reproduce the checkout's package self-reference and compiled example imports.
+  // Use the reader's package.json and the local SDK as an installed dependency.
   const cwd = await mkdtemp(join(tmpdir(), "chirli-tutorial-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  await copyFile(join(root, "package.json"), join(cwd, "package.json"));
-  for (const dir of ["dist", "node_modules"]) {
-    await symlink(join(root, dir), join(cwd, dir), "dir");
+  const tutorial = await readFile(join(root, "docs/TUTORIAL.md"), "utf8");
+  const configs = [...tutorial.matchAll(/```json\s+([^`]+)```/g)];
+  assert.equal(configs.length, 2);
+  await writeFile(join(cwd, "package.json"), configs[0][1]);
+  await writeFile(join(cwd, "tsconfig.json"), configs[1][1]);
+  const modules = join(cwd, "node_modules");
+  await mkdir(modules);
+  await symlink(root, join(modules, "chirli"), "dir");
+  for (const dep of ["nostr-tools", "zod", "@types"]) {
+    await symlink(join(root, "node_modules", dep), join(modules, dep), "dir");
   }
-  // Only generated accounts are visible to the child processes.
+  const owner = generateSecretKey();
+  await writeFile(
+    join(cwd, ".env"),
+    [
+      `BOT_NSEC=${nsecEncode(generateSecretKey())}`,
+      `OWNER_NPUB=${npubEncode(getPublicKey(owner))}`,
+      `STORAGE_KEY=${randomBytes(32).toString("hex")}`,
+    ].join("\n"),
+  );
   const options = { cwd, env: {}, timeout: 15000, encoding: "utf8" as const };
-  function init(file: string, ...args: string[]) {
-    return execFileSync(
-      process.execPath,
-      ["dist/examples/live/setup.js", "--file", file, ...args],
-      options,
-    );
-  }
-
-  const identity = init(".env.sender").match(
-    /Bot identity: ([a-f0-9]{64})/,
-  )?.[1];
-  assert.ok(identity);
-  init(".env.other");
-  init(".env.tutorial", "--allow", identity);
+  const programs = new Set<string>();
 
   // Inject a socket-free transport before startup and drive the same entry point
   // with real signed events. Reuse the identities on restart.
   const setup = `
     import assert from "node:assert/strict";
-    import { MemoryRelay } from "./dist/examples/_support.js";
-    import { readFileSync } from "node:fs";
-    import { parseEnv } from "node:util";
+    import { MemoryRelay } from "./node_modules/chirli/dist/examples/_support.js";
     const relay = new MemoryRelay();
-    const sender = nsecSigner(parseEnv(readFileSync(process.argv[2], "utf8")).CHIRLI_NSEC);
+    const sender = nsecSigner(process.env.TEST_SENDER);
     const peer = new Bot({ signer: sender, dm: true, database: ":memory:", transport: relay.transport() });
     peer.handle(ctx => { console.log(ctx.input.text); });
   `;
@@ -73,7 +86,7 @@ test("the tutorial runs public threads and private conversations side by side", 
       const posting = process.argv.includes("--post");
       assert.equal(Boolean(root), posting);
       let lastReply;
-      for (const text of process.argv.slice(posting ? 4 : 3)) {
+      for (const text of process.argv.slice(posting ? 3 : 2)) {
         if (posting && !text.startsWith("dm:")) {
           const note = text.startsWith("note:");
           const parent = text.startsWith("nested:") ? lastReply : root;
@@ -112,21 +125,33 @@ test("the tutorial runs public threads and private conversations side by side", 
     }
   `;
   let handlers = first;
-  const run = (...messages: string[]) => runAs(".env.sender", ...messages);
-  async function runAs(account: string, ...messages: string[]) {
+  const run = (...messages: string[]) => runAs(owner, ...messages);
+  const other = generateSecretKey();
+  async function runAs(account: Uint8Array, ...messages: string[]) {
+    programs.add(handlers);
+    // In the tutorial, the reader posts the original note in a Nostr client.
+    // The README example publishes its own note instead.
+    const note =
+      messages.includes("--post") && handlers !== meetup
+        ? `await relay.transport().publish([], await signer.signEvent({
+          kind: 1, tags: [], content: "Reply /hello to say hi.",
+          created_at: Math.floor(Date.now() / 1000),
+        }));`
+        : "";
     const entry = handlers
-      .replace("new Bot({", "new Bot({ transport: relay.transport(),")
+      .replace(
+        /const bot = new Bot(?:<[^>]+>)?\(\{/,
+        (line) => `${line} transport: relay.transport(),`,
+      )
+      .replace("await bot.start();", () => `${note}await bot.start();`)
       .replace('await once(process, "SIGINT");', () => exchange);
-    assert.match(
-      entry,
-      /const bot = new Bot\(\{ transport: relay\.transport\(\),/,
-    );
+    assert.ok(entry.includes("transport: relay.transport()"));
     assert.ok(entry.includes(exchange));
-    await writeFile(join(cwd, "bot.mjs"), setup + entry);
+    await writeFile(join(cwd, "bot.ts"), setup + entry);
     const [ready, ...replies] = execFileSync(
       process.execPath,
-      ["--env-file=.env.tutorial", "bot.mjs", account, ...messages],
-      options,
+      ["--env-file=.env", "bot.ts", ...messages],
+      { ...options, env: { TEST_SENDER: nsecEncode(account) } },
     )
       .trim()
       .split(/\r?\n/);
@@ -145,8 +170,8 @@ test("the tutorial runs public threads and private conversations side by side", 
     "7 +",
     "1111 Hello!",
   ]);
-  assert.deepEqual(await runAs(".env.other", "--post", "/hello", "+1"), []);
-  assert.deepEqual(await runAs(".env.other", "Message received."), []);
+  assert.deepEqual(await runAs(other, "--post", "/hello", "+1"), []);
+  assert.deepEqual(await runAs(other, "Message received."), []);
   assert.deepEqual(await run("/hello", "hello", "/unknown"), [
     "Hello!",
     received,
@@ -175,6 +200,7 @@ test("the tutorial runs public threads and private conversations side by side", 
     ["Hi, Ada!", usage, usage, usage, received, "Hello!"],
   );
   handlers = handlers
+    .replace(/^const bot = new Bot.*$/m, () => typed)
     .replace("await ctx.reply(`Hi,", (line) => save + line)
     .replace('await ctx.reply("Hello!");', () => greet);
   assert.deepEqual(await run("/hello", "/name Ada", "/name", "/hello"), [
@@ -183,6 +209,8 @@ test("the tutorial runs public threads and private conversations side by side", 
     usage,
     "Hello, Ada!",
   ]);
+  assert.deepEqual(await run("/hello"), ["Hello!"]);
+  handlers = handlers.replace(typed, () => persistent);
   assert.deepEqual(await run("/name Ada", "/name nostr:", "/hello"), [
     "Hi, Ada!",
     usage,
@@ -196,7 +224,7 @@ test("the tutorial runs public threads and private conversations side by side", 
   );
   assert.deepEqual(await run("/hello", "/depth"), ["Hello, Ada!", received]);
 
-  assert.deepEqual(await runAs(".env.other", "/hello", "/name", long), []);
+  assert.deepEqual(await runAs(other, "/hello", "/name", long), []);
 
   handlers = meetup;
   assert.deepEqual(await run("--post", "/when", "+1", "/directions"), [
@@ -207,17 +235,26 @@ test("the tutorial runs public threads and private conversations side by side", 
     "Friday at 18:00 UTC.",
     "Use the courtyard entrance.",
   ]);
-  assert.deepEqual(await runAs(".env.other", "/directions"), []);
+  assert.deepEqual(await runAs(other, "/directions"), []);
 
   handlers = shopping;
-  assert.deepEqual(
-    await runAs(".env.other", "Added milk.", "/list", "/clear"),
-    [],
-  );
+  assert.deepEqual(await runAs(other, "Added milk.", "/list", "/clear"), []);
   assert.deepEqual(await run("milk", "bread", "/list", "/clear"), [
     "Added milk.",
     "Added bread.",
     "milk, bread",
     "List cleared.",
   ]);
+
+  // Type-check every step as printed, without test instrumentation.
+  let index = 0;
+  for (const program of programs) {
+    await writeFile(join(cwd, `chapter-${index++}.ts`), program);
+  }
+  await writeFile(join(cwd, "bot.ts"), first);
+  execFileSync(
+    process.execPath,
+    [join(root, "node_modules/typescript/bin/tsc")],
+    options,
+  );
 });

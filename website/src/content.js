@@ -49,6 +49,7 @@ const icon = (name) =>
   `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const language = {
   js: "JavaScript",
+  json: "JSON",
   ts: "TypeScript",
   sh: "Shell",
   dotenv: "Environment",

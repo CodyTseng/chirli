@@ -22,27 +22,28 @@ A community organizer wants to share the schedule in public and send directions 
 | DM `/when` or `/directions` | Send an encrypted reply |
 | Ask for `/directions` in public | Stay silent |
 
-[Set up the accounts](docs/TUTORIAL.md#set-up-the-accounts), then save this as `bot.mjs` in the checkout. Only add your own account to the allowlist for this exercise. Anyone can read the bot’s public posts, comments and command catalog. DM replies stay encrypted. Keep real secrets out of the code and command descriptions.
+[Set up your TypeScript project and two accounts](docs/TUTORIAL.md#start-with-an-empty-folder) through the `.env` step. Return here and save the following as `bot.ts`. Anyone can read public replies and command descriptions. Keep real secrets out of both.
 
-```js
+```ts
 import { once } from "node:events";
 import { Bot, DEFAULT_READ_RELAYS, allowlist, nsecSigner } from "chirli";
-import { npubEncode } from "nostr-tools/nip19";
+import { decode, npubEncode } from "nostr-tools/nip19";
 
-const { CHIRLI_NSEC, CHIRLI_STORAGE_KEY, CHIRLI_ALLOWLIST } = process.env;
-if (!CHIRLI_ALLOWLIST) throw new Error("Set CHIRLI_ALLOWLIST in .env.tutorial");
+const { BOT_NSEC, OWNER_NPUB } = process.env;
+if (!BOT_NSEC || !OWNER_NPUB) throw new Error("Set BOT_NSEC and OWNER_NPUB in .env");
 
-const signer = nsecSigner(CHIRLI_NSEC);
-const bot = new Bot({
-  signer,
-  dm: true,
-  storageKey: Buffer.from(CHIRLI_STORAGE_KEY, "hex"),
-});
+const signer = nsecSigner(BOT_NSEC);
+const owner = decode(OWNER_NPUB);
+if (owner.type !== "npub") throw new Error("Expected your public npub");
+
+const bot = new Bot({ signer, dm: true, database: ":memory:" });
+bot.use(allowlist([owner.data]));
+
 bot.subscribe({
+  // For an existing bot, use the read relays listed in its Nostr client.
   relays: DEFAULT_READ_RELAYS,
   filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
 });
-bot.use(allowlist(CHIRLI_ALLOWLIST.split(",")));
 
 bot.command({ command: "when" }, async (ctx) => {
   await ctx.reply("Friday at 18:00 UTC.");
@@ -76,7 +77,9 @@ try {
 }
 ```
 
-Run `node --env-file=.env.tutorial bot.mjs --post` to **publish a real note**. Open the printed `npub` in your Nostr client and reply to that note with just `/when`. Send the same command by DM and compare where each answer appears. Omit `--post` on restart to avoid another announcement.
+If the bot already advertises read relays, [use those URLs in `bot.subscribe()`](docs/TUTORIAL.md#listen-for-public-replies) so replies reach the bot.
+
+Run `node --env-file=.env bot.ts --post` to **publish a real note**. Open the printed `npub` in your Nostr client and reply to that note with just `/when`. Send the same command by DM and compare where each answer appears. Omit `--post` on restart to avoid another announcement.
 
 ## Tutorial
 
