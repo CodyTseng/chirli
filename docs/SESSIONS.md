@@ -1,6 +1,13 @@
 # Conversation sessions
 
-Use `ctx.session` to keep business state between messages in the same DM conversation. Each conversation has its own keys. For example, a Bot can remember the current step of a form or count how many times one user has issued a command.
+Use `ctx.session` to keep state between events. The incoming event determines which session the handler sees.
+
+| Input | Who shares the state | Example |
+| --- | --- | --- |
+| Direct message | The bot and one peer | Remember a preferred name |
+| Public note or comment | Handlers for the same thread root, even across authors | Count votes in a discussion |
+
+The default store separates public threads from private conversations. Treat any value you return in a public reply as visible to everyone. See [the same command in both contexts](TUTORIAL.md#5-sessions).
 
 ## Use the default SQLite storage
 
@@ -27,7 +34,7 @@ bot.command({ command: "reset", scopes: ["kind:14"] }, async (ctx) => {
 await bot.start();
 ```
 
-The type argument checks keys and value types. Supply a default where you read a missing key. The Bot uses the internal `database` by default, scoped by account, protocol mode and the other participant's public key. Keep the same signer, mode and database across restarts. If you supply `storageKey`, it encrypts the stored payloads.
+The type argument checks keys and value types. Supply a default where you read a missing key. The Bot uses the internal `database` by default, scoped by account, protocol mode and conversation. In this DM example the conversation key is the other participant’s public key. [Public sessions](PUBLIC.md#shared-context-and-privacy) use a prefixed thread key. Keep the same signer, mode and database across restarts. If you supply `storageKey`, it encrypts the stored payloads.
 
 | Method | Behavior |
 | --- | --- |

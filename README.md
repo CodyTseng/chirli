@@ -1,33 +1,32 @@
 # <img src="./docs/logo.svg" alt="" width="52" height="52" align="middle"> Chirli
 
-Chirli is a **Nostr bot framework for JavaScript and TypeScript**. Use it to build a private assistant, answer public support questions or send a DM when an order ships.
+Chirli is a **Nostr bot framework for JavaScript and TypeScript**. Build a community bot that posts announcements, answers questions in public threads and handles private requests.
 
-- Send and receive **encrypted one-to-one messages and files** with NIP-17 and NIP-4E.
-- Respond to **public notes and comments**, read a thread, react or publish a post.
-- Handle **slash commands and ordinary messages**, validate arguments, restrict access and remember each conversation.
+- **Publish** notes or custom signed events, even without an incoming message.
+- **Listen** for public notes, comments and other events with relay filters. You can also pass signed events from your app.
+- **Respond** with threaded comments, reactions or encrypted direct messages (DMs) and files.
+- **Route** commands and ordinary text through middleware, validate arguments and keep state per public thread or private conversation.
 
-Chirli connects to relays, verifies senders and filters duplicate messages. You can sign locally or use a remote signer.
+Chirli handles relay connections, signature checks and duplicate events. Use a local key or a remote signer.
 
 **Node.js 24+ · ES modules · Experimental**
 
-## A shopping list bot
+## A meetup bot
 
-Send one item per direct message (DM). The bot keeps a separate list of up to ten items for each allowed sender.
+A community organizer wants to share the schedule in public and send directions privately. One bot handles both.
 
-```text
-milk    → Added milk.
-bread   → Added bread.
-/list   → milk, bread
-/clear  → List cleared.
-```
+| From an allowed account | Bot action |
+| --- | --- |
+| Reply to the bot’s post with `/when` | Post a comment with the time |
+| Reply with `+1` | Like the reply |
+| DM `/when` or `/directions` | Send an encrypted reply |
+| Ask for `/directions` in public | Stay silent |
 
-[Set up a bot account and allow your own public key](docs/TUTORIAL.md#set-up-the-accounts). Save the code below as `bot.mjs` and run `node --env-file=.env.tutorial bot.mjs`. From the account you allowed, send `milk` to the printed `npub`.
-
-The bot connects to public relays and only replies to allowed accounts. Keep other auto-reply bots off the list to avoid reply loops. Startup can update the bot’s relay lists and public command catalog.
+[Set up the accounts](docs/TUTORIAL.md#set-up-the-accounts), then save this as `bot.mjs` in the checkout. Only add your own account to the allowlist for this exercise. Anyone can read the bot’s public posts, comments and command catalog. DM replies stay encrypted. Keep real secrets out of the code and command descriptions.
 
 ```js
 import { once } from "node:events";
-import { Bot, allowlist, nsecSigner } from "chirli";
+import { Bot, DEFAULT_READ_RELAYS, allowlist, nsecSigner } from "chirli";
 import { npubEncode } from "nostr-tools/nip19";
 
 const { CHIRLI_NSEC, CHIRLI_STORAGE_KEY, CHIRLI_ALLOWLIST } = process.env;
@@ -39,37 +38,37 @@ const bot = new Bot({
   dm: true,
   storageKey: Buffer.from(CHIRLI_STORAGE_KEY, "hex"),
 });
+bot.subscribe({
+  relays: DEFAULT_READ_RELAYS,
+  filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
+});
 bot.use(allowlist(CHIRLI_ALLOWLIST.split(",")));
 
-bot.command({ command: "list", scopes: ["kind:14"] }, async (ctx) => {
-  const items = (await ctx.session.getItem("items")) ?? [];
-  await ctx.reply(items.join(", ") || "Your list is empty.");
+bot.command({ command: "when" }, async (ctx) => {
+  await ctx.reply("Friday at 18:00 UTC.");
 });
 
-bot.command({ command: "clear", scopes: ["kind:14"] }, async (ctx) => {
-  ctx.session.removeItem("items");
-  await ctx.reply("List cleared.");
+bot.command({ command: "directions", scopes: ["kind:14"] }, async (ctx) => {
+  await ctx.reply("Use the courtyard entrance.");
 });
 
 bot.handle(async (ctx) => {
-  if (ctx.input.kind !== 14) return;
-  const item = ctx.input.text.trim();
-  if (!item || item.startsWith("/") || item.length > 80) {
-    await ctx.reply("Send a short item, /list or /clear.");
-    return;
+  if ([1, 1111].includes(ctx.input.kind) && ctx.input.text === "+1") {
+    await ctx.react();
   }
-  const items = (await ctx.session.getItem("items")) ?? [];
-  if (items.length >= 10) {
-    await ctx.reply("List full. Use /clear to start over.");
-    return;
-  }
-  ctx.session.setItem("items", [...items, item]);
-  await ctx.reply(`Added ${item}.`);
 });
 
 try {
   await bot.start();
   console.log("Ready:", npubEncode(bot.pubkey));
+  if (process.argv.includes("--post")) {
+    await bot.publishEvent({
+      kind: 1,
+      content: "Meetup demo. Reply /when for the time.",
+      tags: [],
+      created_at: Math.floor(Date.now() / 1000),
+    });
+  }
   await once(process, "SIGINT");
 } finally {
   await bot.close();
@@ -77,15 +76,16 @@ try {
 }
 ```
 
+Run `node --env-file=.env.tutorial bot.mjs --post` to **publish a real note**. Open the printed `npub` in your Nostr client and reply to that note with just `/when`. Send the same command by DM and compare where each answer appears. Omit `--post` on restart to avoid another announcement.
+
 ## Tutorial
 
-Start with one file and send your bot a real DM on Nostr. Chirli connects to public relays for you.
-
-1. [Your first bot](docs/TUTORIAL.md#1-your-first-bot) · Receive a message and send a reply.
-2. [Command routing](docs/TUTORIAL.md#2-command-routing) · Decide which handler runs.
-3. [Middleware](docs/TUTORIAL.md#3-middleware) · Apply a rule across handlers.
-4. [Arguments and validation](docs/TUTORIAL.md#4-arguments-and-validation) · Accept input and explain mistakes.
-5. [Sessions](docs/TUTORIAL.md#5-sessions) · Remember a name across messages and restarts.
+1. [Your first bot](docs/TUTORIAL.md#1-your-first-bot) · Answer the same command in an encrypted DM and a public thread.
+2. [Command routing](docs/TUTORIAL.md#2-command-routing) · React to comments and handle ordinary messages.
+3. [Middleware](docs/TUTORIAL.md#3-middleware) · Control who reaches your handlers.
+4. [Arguments and validation](docs/TUTORIAL.md#4-arguments-and-validation) · Restrict a command to private input and check its arguments.
+5. [Sessions](docs/TUTORIAL.md#5-sessions) · Keep a name private across restarts.
+6. [Thread context](docs/TUTORIAL.md#6-thread-context) · Follow the chain of replies back to the original post.
 
 ## More examples and guides
 

@@ -1,6 +1,6 @@
 # Public API
 
-Use this page to look up a method or option. To build a bot step by step, follow the [first bot tutorial](TUTORIAL.md). For a complete JavaScript file, see the [standalone DM bot](../README.md#a-shopping-list-bot).
+Use this page to look up a method or option. Follow the [first bot tutorial](TUTORIAL.md) to handle DMs and public posts together. For a complete JavaScript file, see the [meetup bot](../README.md#a-meetup-bot).
 
 ## Find a Bot method
 
@@ -21,18 +21,22 @@ For **optional middleware**, import [`allowlist`](#sender-authorization) separat
 Use Node.js 24+ with ES modules. This example assumes you already have the bot’s private key in `nsecFromYourSecretManager`.
 
 ```ts
-import { Bot, nsecSigner } from "chirli";
+import { Bot, DEFAULT_READ_RELAYS, nsecSigner } from "chirli";
 
 const signer = nsecSigner(nsecFromYourSecretManager);
 const bot = new Bot({ signer, dm: true });
-bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
+bot.subscribe({
+  relays: DEFAULT_READ_RELAYS,
+  filters: [{ kinds: [1, 1111], "#p": [await signer.getPublicKey()] }],
+});
+bot.command({ command: "ping" }, async (ctx) => {
   await ctx.reply("pong");
 });
 await bot.start();
 console.log(bot.pubkey);
 ```
 
-You need a signer to create a Bot. Then choose what it should receive. You can combine these inputs.
+This example answers any authenticated sender who targets the bot with `/ping`. The reply is private in a DM and public on a note or comment. Choose any combination of these inputs.
 
 | To receive | What to do | When |
 | --- | --- | --- |
@@ -126,7 +130,7 @@ Await application-owned sends and stop/await application timers before closing B
 
 ## Event processing flow
 
-For a new DM such as `/list`, Chirli checks the sender, records the message ID, runs middleware and calls the command handler. Here’s where a message can stop.
+For a new `/ping` in a DM or public reply, Chirli checks the sender, records the event ID, runs middleware and calls the command handler. Here’s where processing can stop.
 
 | Step | What happens |
 | --- | --- |

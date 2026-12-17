@@ -13,17 +13,21 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-test("the tutorial runs from the first DM through an encrypted session restart", async (t) => {
+test("the tutorial runs public threads and private conversations side by side", async (t) => {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  const tutorial = await readFile(join(root, "docs/TUTORIAL.md"), "utf8");
-  const blocks = [...tutorial.matchAll(/```js\n([\s\S]*?)```/g)].map(
-    (match) => match[1],
-  );
-  assert.equal(blocks.length, 7);
-  const [first, hello, middleware, imports, name, save, greet] = blocks;
-  const readme = await readFile(join(root, "README.md"), "utf8");
-  const shopping = readme.match(/```js\n([\s\S]*?)```/)?.[1];
-  assert.ok(shopping);
+  async function snippets(file: string) {
+    const md = (await readFile(join(root, file), "utf8")).replaceAll(
+      "\r\n",
+      "\n",
+    );
+    return [...md.matchAll(/```js\n([\s\S]*?)```/g)].map((match) => match[1]);
+  }
+  const blocks = await snippets("docs/TUTORIAL.md");
+  assert.equal(blocks.length, 8);
+  const [first, fallback, middleware, imports, name, save, greet, depth] =
+    blocks;
+  const [meetup] = await snippets("README.md");
+  const [shopping] = await snippets("examples/shopping.md");
 
   // Reproduce the checkout's package self-reference and compiled example imports.
   const cwd = await mkdtemp(join(tmpdir(), "chirli-tutorial-"));
@@ -50,7 +54,7 @@ test("the tutorial runs from the first DM through an encrypted session restart",
   init(".env.tutorial", "--allow", identity);
 
   // Inject a socket-free transport before startup and drive the same entry point
-  // with DMs instead of waiting for Ctrl+C. Reuse the identities on restart.
+  // with real signed events. Reuse the identities on restart.
   const setup = `
     import assert from "node:assert/strict";
     import { MemoryRelay } from "./dist/examples/_support.js";
@@ -64,8 +68,41 @@ test("the tutorial runs from the first DM through an encrypted session restart",
   const exchange = `
     try {
       await peer.start();
-      for (const text of process.argv.slice(3)) {
-        assert.equal((await peer.send(bot.pubkey, text)).status, "relay-accepted");
+      const wire = relay.transport();
+      const [root] = await wire.query([], { authors: [bot.pubkey], kinds: [1] });
+      const posting = process.argv.includes("--post");
+      assert.equal(Boolean(root), posting);
+      let lastReply;
+      for (const text of process.argv.slice(posting ? 4 : 3)) {
+        if (posting && !text.startsWith("dm:")) {
+          const note = text.startsWith("note:");
+          const parent = text.startsWith("nested:") ? lastReply : root;
+          const event = await peer.publishEvent({
+            kind: note ? 1 : 1111,
+            created_at: Math.floor(Date.now() / 1000),
+            content: text.replace(/^(note|nested):/, ""),
+            tags: [
+              ["p", bot.pubkey], ["test", crypto.randomUUID()],
+              ...(note ? [] : [
+                ["E", root.id, "", bot.pubkey], ["K", "1"], ["P", bot.pubkey],
+                ["e", parent.id, "", bot.pubkey], ["k", String(parent.kind)],
+              ]),
+            ],
+          });
+          await bot.idle();
+          const outputs = await wire.query([], {
+            authors: [bot.pubkey], kinds: [7, 1111], "#e": [event.id],
+          });
+          for (const output of outputs) {
+            if (output.kind === 1111) {
+              assert.equal(output.tags.find(t => t[0] === "E")[1], note ? event.id : root.id);
+            }
+            console.log(output.kind, output.content);
+          }
+          lastReply = outputs[0];
+          continue;
+        }
+        assert.equal((await peer.send(bot.pubkey, text.replace(/^dm:/, ""))).status, "relay-accepted");
         await bot.idle();
         await peer.idle();
       }
@@ -98,9 +135,18 @@ test("the tutorial runs from the first DM through an encrypted session restart",
   }
 
   const received = "Message received.";
-  assert.deepEqual(await run("Anyone there?"), [received]);
+  assert.deepEqual(
+    await run("--post", "dm:/hello", "/hello", "+1", "note:/hello"),
+    ["Hello!", "1111 Hello!", "1111 Hello!"],
+  );
+  assert.deepEqual(await run("/hello"), ["Hello!"]);
+  handlers = first.replace("try {", (line) => fallback + line);
+  assert.deepEqual(await run("--post", "+1", "hello", "/hello"), [
+    "7 +",
+    "1111 Hello!",
+  ]);
+  assert.deepEqual(await runAs(".env.other", "--post", "/hello", "+1"), []);
   assert.deepEqual(await runAs(".env.other", "Message received."), []);
-  handlers = handlers.replace("bot.handle(", (line) => hello + line);
   assert.deepEqual(await run("/hello", "hello", "/unknown"), [
     "Hello!",
     received,
@@ -143,8 +189,25 @@ test("the tutorial runs from the first DM through an encrypted session restart",
     "Hello, Ada!",
   ]);
   assert.deepEqual(await run("/hello"), ["Hello, Ada!"]);
+  handlers = handlers.replace("try {", (line) => depth + line);
+  assert.deepEqual(
+    await run("--post", "/name Bob", "/hello", "/depth", "nested:/depth"),
+    ["1111 Hello!", "1111 Depth: 1", "1111 Depth: 3"],
+  );
+  assert.deepEqual(await run("/hello", "/depth"), ["Hello, Ada!", received]);
 
   assert.deepEqual(await runAs(".env.other", "/hello", "/name", long), []);
+
+  handlers = meetup;
+  assert.deepEqual(await run("--post", "/when", "+1", "/directions"), [
+    "1111 Friday at 18:00 UTC.",
+    "7 +",
+  ]);
+  assert.deepEqual(await run("/when", "/directions"), [
+    "Friday at 18:00 UTC.",
+    "Use the courtyard entrance.",
+  ]);
+  assert.deepEqual(await runAs(".env.other", "/directions"), []);
 
   handlers = shopping;
   assert.deepEqual(

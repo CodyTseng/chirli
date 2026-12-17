@@ -1,6 +1,6 @@
 # Bots you can run and leave online
 
-These examples connect to public relays by default and listen for DMs until Ctrl+C or SIGTERM. For a local test use the [offline examples](../README.md).
+The [first bot tutorial](../../docs/TUTORIAL.md) and [meetup bot](../../README.md#a-meetup-bot) handle both public posts and DMs. The profiles below focus on DMs and listen on public relays until Ctrl+C or SIGTERM. For a local test use the [offline examples](../README.md).
 
 **Before running**, check your environment and any `.env.chirli`. The runner reuses configured credentials or a saved identity. With a fresh database and no credentials it creates a bot account. Startup updates account announcements and can withdraw commands missing from the selected example. Use a dedicated account. Local storage defaults to plaintext.
 

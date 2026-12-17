@@ -1,16 +1,18 @@
 # Chirli examples
 
-## Start with a shopping list
+## Start with one command in two conversations
 
-From the repository root, use Node.js 24+ to run the [shopping list bot](shopping.ts). You don’t need a Nostr account or a relay.
+Run the [public and private command example](public.ts) from the repository root with Node.js 24+. You don’t need a Nostr account or a relay.
 
 ```sh
 npm ci --ignore-scripts
 npm run build
-npm run example:shopping
+npm run example:public
 ```
 
-The example sends `milk` and `bread`, checks that `/list` returns both items, then clears the list. To build your own bot from scratch, follow the [tutorial](../docs/TUTORIAL.md).
+Compare the encrypted `pong` in a DM with the public comments on a note and a reply. The example also reads the earlier posts in a thread.
+
+For a bot you can run on Nostr, follow the [tutorial](../docs/TUTORIAL.md) or start from the [meetup bot](../README.md#a-meetup-bot) or [private shopping list](shopping.md).
 
 ## Pick an offline example
 
