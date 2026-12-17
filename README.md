@@ -1,4 +1,4 @@
-# <img src="./docs/logo.svg" alt="" width="52" height="52" align="middle"> Chirli
+# <img src="./docs/logo.svg" alt="" width="24" height="24"> Chirli
 
 Chirli is a **Nostr bot framework for JavaScript and TypeScript**. Build a community bot that posts announcements, answers questions in public threads and handles private requests.
 
