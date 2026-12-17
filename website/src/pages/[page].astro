@@ -1,0 +1,31 @@
+---
+import Layout from '../Layout.astro';
+import { groups, renderPage, repo } from '../content.js';
+
+export function getStaticPaths() {
+  return Object.entries(groups).flatMap(([group, items]) =>
+    items.filter(item => item[3]).map(item => ({
+      params: { page: item[0] }, props: { item, group }
+    }))
+  );
+}
+const { item, group } = Astro.props;
+const [id,title,,file] = item;
+const { body, sections } = renderPage(item);
+const headings = sections.filter(section => section.level === "h2");
+---
+<Layout id={id} title={title}>
+  <div class="reader" id="top">
+    <article class="prose">
+      <div class="category">{group}</div>
+      {headings.length > 0 && <details class="contents"><summary>On this page</summary>
+        {headings.map(({slug,title})=><a href={'#'+slug}>{title}</a>)}
+      </details>}
+      <Fragment set:html={body} />
+      <footer><a href={repo+"/blob/main/"+file}>View source on GitHub <svg class="icon"><use href="#i-external"/></svg></a><a href="#top">Back to top ↑</a></footer>
+    </article>
+    {headings.length > 0 && <aside><strong>On this page</strong>
+      {headings.map(({slug,title})=><a href={'#'+slug}>{title}</a>)}
+    </aside>}
+  </div>
+</Layout>

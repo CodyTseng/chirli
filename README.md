@@ -97,4 +97,4 @@ Run `node --env-file=.env.tutorial bot.mjs --post` to **publish a real note**. O
 | Control access and storage | [Sender checks](docs/ACCESS.md) · [Sessions](docs/SESSIONS.md) · [Encrypted storage](docs/STORAGE.md#sqlite-and-encryption) |
 | Run a bot reliably | [Signers](docs/SIGNERS.md) · [Relays](docs/RELAYS.md) · [Recovery](docs/RECOVERY.md) · [Delivery and retries](docs/API.md#delivery-and-retries) |
 
-[API reference](docs/API.md) · [Troubleshooting](docs/TUTORIAL.md#troubleshooting) · [All examples](https://github.com/CodyTseng/chirli/blob/main/examples/README.md) · [Protocol support](docs/INTEROPERABILITY.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[API reference](docs/API.md) · [Troubleshooting](docs/TUTORIAL.md#troubleshooting) · [All examples](https://github.com/CodyTseng/chirli/blob/main/examples/README.md) · [Protocol support](docs/INTEROPERABILITY.md) · [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Build the docs site](https://github.com/CodyTseng/chirli/tree/main/website)

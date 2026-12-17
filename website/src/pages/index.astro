@@ -1,0 +1,26 @@
+---
+import Layout from '../Layout.astro';
+import bird from '../bird.svg?raw';
+import { renderPage, pages } from '../content.js';
+const chapters=renderPage(pages.find(p=>p[0]==='tutorial')).sections.filter(s=>/^\d+\. /.test(s.title));
+---
+<Layout id="overview" title="Overview">
+  <div class="home">
+    <section class="hero">
+      <div>
+        <div class="eyebrow"><svg class="icon"><use href="#i-radio"/></svg>Nostr bot framework</div>
+        <h1>Chirli</h1>
+        <p>Build Nostr bots with JavaScript and TypeScript. Publish notes, join public discussions and handle encrypted messages.</p>
+        <div class="actions">
+          <a class="primary" href="/tutorial/">Build your first bot <svg class="icon"><use href="#i-arrow"/></svg></a>
+          <a href="/api/"><svg class="icon"><use href="#i-code"/></svg>API reference</a>
+        </div>
+      </div>
+      <Fragment set:html={bird}/>
+    </section>
+    <section class="course">
+      <h2>Step-by-step tutorial</h2>
+      {chapters.map(({title,slug},i)=><a href={'/tutorial/#'+slug}><span>0{i+1}</span>{title.slice(3)}<svg class="icon"><use href="#i-arrow"/></svg></a>)}
+    </section>
+  </div>
+</Layout>

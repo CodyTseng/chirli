@@ -1,0 +1,51 @@
+---
+import './style.css';
+import {groups, repo} from './content.js';
+import icons from './icons.svg?raw';
+const { id, title } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
+  <title>{title} · Chirli Docs</title>
+  <meta name="description" content={title+" | Documentation for Chirli, a Nostr bot framework for JavaScript and TypeScript."}/>
+  <script is:inline>
+    try {document.documentElement.dataset.theme = localStorage.getItem('chirli-theme') || 'light'} catch {}
+  </script>
+</head>
+<body>
+  <Fragment set:html={icons}/>
+  <a href="#main" class="skip">Skip to content</a>
+  <header>
+    <div class="bar">
+      <button class="menu" aria-label="Navigation" aria-controls="sidebar" aria-expanded="false"><svg class="icon"><use href="#i-menu"/></svg></button>
+      <a class="brand" href="/"><img src="/logo.svg" width="36" height="36" alt=""/>Chirli <span>Docs</span></a>
+      <button class="find" aria-label="Search documentation"><svg class="icon"><use href="#i-search"/></svg><span>Search docs</span><kbd>⌘ K</kbd></button>
+      <a class="github" href={repo} aria-label="Chirli on GitHub"><svg class="icon"><use href="#i-github"/></svg><span>GitHub</span></a>
+      <button class="theme" aria-label="Switch color theme" title="Switch color theme"><svg class="icon"><use href="#i-dark" class="dark"/><use href="#i-light" class="light"/></svg></button>
+    </div>
+  </header>
+  <div class="shell">
+    <button class="shade" aria-label="Close navigation" hidden></button>
+    <nav id="sidebar" aria-label="Documentation">
+      {Object.entries(groups).map(([group,items])=>
+        <section><h2>{group}</h2>{items.map(([key,name,symbol])=>
+          <a href={key==='overview'?'/':'/'+key+'/'} aria-current={key===id?'page':undefined}>
+            <svg class="icon"><use href={'#i-'+symbol}/></svg>{name}
+          </a>)}</section>)}
+    </nav>
+    <main id="main"><slot/></main>
+  </div>
+  <dialog aria-label="Search documentation">
+    <form method="dialog"><svg class="icon"><use href="#i-search"/></svg>
+      <input type="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off"/>
+      <button aria-label="Close search">Esc</button>
+    </form>
+    <div class="results" aria-live="polite"></div>
+  </dialog>
+  <script src="./app.js"></script>
+</body>
+</html>

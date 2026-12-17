@@ -1,0 +1,17 @@
+<svg viewBox="0 0 450 302" class="bird" aria-hidden="true">
+  <defs>
+    <pattern id="dots" width="17" height="17" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="1" fill="currentColor" opacity=".16"/></pattern>
+    <radialGradient id="fade"><stop offset=".6" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="mask"><rect width="450" height="302" fill="url(#fade)"/></mask>
+  </defs>
+  <rect width="450" height="302" fill="url(#dots)" mask="url(#mask)"/>
+  <g fill="none" stroke="#fa803e">
+    <circle cx="251" cy="149" r="96" opacity=".2"/>
+    <circle cx="251" cy="149" r="128" stroke-dasharray="3 6" opacity=".4"/>
+    <path d="M7 191Q44 229 78 194C124 146 53 132 56 181Q59 220 161 246" stroke-width="1.6" stroke-dasharray="4 6" stroke-linecap="round"/>
+    <g stroke-width="2.4" stroke-linecap="round"><path d="m372 155 12-15m-4 25 21-8m-17 20 14 2"/></g>
+    <path d="M84 98h12m-6-6v12m269 124h10m-5-5v10M306 254h12m-6-6v12M230 15h10m-5-5v10" stroke-width="1.5"/>
+  </g>
+  <g fill="#ff752c"><circle cx="117" cy="234" r="4"/><circle cx="334" cy="52" r="4"/><circle cx="347" cy="149" r="3"/></g>
+  <image href="/logo.svg" x="112" y="14" width="268" height="268"/>
+</svg>

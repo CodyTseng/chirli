@@ -14,3 +14,7 @@ coverage/
 /AGENTS.md
 /VALIDATION.md
 /OPEN_SOURCE_CHECKLIST.md
+
+# Astro and Wrangler local state
+website/.astro/
+website/.wrangler/

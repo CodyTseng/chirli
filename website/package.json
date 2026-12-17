@@ -1,0 +1,22 @@
+{
+  "name": "chirli-docs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && node check.mjs",
+    "preview": "astro preview",
+    "deploy": "npm run build && npx --yes wrangler@4.175.0 pages deploy dist"
+  },
+  "devDependencies": {
+    "astro": "7.5.2",
+    "highlight.js": "11.11.1",
+    "markdown-it": "14.3.4"
+  },
+  "overrides": {
+    "css-what": "8.1.0"
+  }
+}
