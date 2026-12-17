@@ -112,7 +112,7 @@ Live attempts are serial per declared public root, and different roots can proce
 
 For a private command use `command({command:'ping',scopes:['kind:14']},handler)`. For trailing text declare `args:z.object({text:z.string().optional().meta({label:'Text',nipcdType:'text'})})`. Custom command identifiers are rejected; `d` is the command name. Renames are removal plus addition. Foreign protocol definitions retain their actual `d` values when decoded.
 
-References: [NIP-22](https://nips.nostr.com/22), [NIP-CD draft](https://github.com/nostr-protocol/nips/blob/master/CD.md), and read-only review of Jumble's MIT-licensed structural/thread/routing patterns. No running Jumble device or public relay interoperability is covered by local tests.
+See [NIP-22](https://nips.nostr.com/22) for comments and the [NIP-CD draft](https://github.com/nostr-protocol/nips/blob/master/CD.md) for commands.
 
 ## Application-owned delayed replies
 

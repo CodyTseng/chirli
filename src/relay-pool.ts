@@ -93,7 +93,7 @@ export interface RelayLease {
   release(): void;
 }
 
-/** Public send override, as in the reference apps: no deferred orphan REQ/AUTH writes. */
+/** Avoid deferring REQ or AUTH writes past the lifetime of the socket. */
 class LibraryRelay extends AbstractRelay {
   private authWrite = false;
   constructor(

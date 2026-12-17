@@ -118,40 +118,15 @@ This is degraded compatibility, not proof of message ordering: signed timestamps
 
 Direct Transport subscriptions, bounded queries, command catalog reconciliation, pagination and recovery scans still require **real EOSE**. A timeout does not establish a complete command snapshot, permit withdrawals, or advance a durable recovery checkpoint. Startup stage ordering is unchanged; an initial inbox window is not a physical connection check or an archive-completeness guarantee.
 
-### Source comparison and scope
-
-Read-only source review informed these changes; application state/UI code was not imported:
-
-| Reference | Useful lifecycle pattern | Chirli behavior |
-| --- | --- | --- |
-| Jumble `src/lib/managed-relay.ts` | Logical subscriptions survive physical sockets; generation checks discard stale callbacks; no-demand/offline paths cancel retry timers | Existing managed demand and generation fencing are retained; current socket state and owned subscription attempts are distinguished from initial read completion |
-| Jumble `src/lib/relay-subscription.ts` | Keep read completion, closure and AUTH retry separate | Strict reads retain real EOSE and separate timeout errors; only long-lived inboxes permit an explicitly local window completion |
-| Jumble `src/lib/relay-pool-lifecycle.ts` | Browser online/resume hints trigger health checks | DOM/UI hooks are not copied into the headless SDK; applications own process lifecycle |
-| PsstPsst `src/services/relay/managed-relay-pool.ts` | Per-relay physical generations, demand-driven retry with jitter, replay, idle release and current subscription status | Existing pooled transport, AUTH replay, per-replica retry, quiet transient diagnostics and stop cancellation remain |
-| PsstPsst `src/services/relay/lifecycle-relay.ts` | Failed REQ/AUTH writes retire an unusable socket rather than leave orphan demand | Chirli's existing socket-failure path and transport leases remain responsible for write/disconnect signaling |
-| PsstPsst `src/services/dm/gift-wrap-pager.ts`, `src/services/dm/dm.service.ts` | Distinguish first readiness from reconnect; bounded, epoch-fenced history recovery | Recovered DMs since first activation can dispatch once; public subscription readiness and outgoing retries are separate |
-
-Chirli already has independent connect/EOSE/ACK/AUTH deadlines, ping/pong half-open detection, pooled connections, stable-period backoff reset and bounded per-relay DM recovery. This change does not add a second connection manager or mobile foreground/background pause policy. Inbox initialization requires a completed initial window and a settled bounded recovery attempt; neither implies a complete relay archive or confirmed recipient delivery. Long-running production outages, OS sleep/network changes, proxies and real external relays still require deployment validation; local tests use disposable identities and memory/loopback relays only.
-
 ### nostr-tools transport
 
-The default transport uses one nostr-tools `AbstractRelay` per configured relay URL for connection setup, WebSocket ping/pong, subscription framing, event validation and publication ACK tracking. A small Node WebSocket adapter preserves the configured path and query when opening the socket, even when the library normalizes its internal URL. There is no parallel connection pool.
-
-| Operation | Shared approach with Jumble and PsstPsst | Chirli-specific behavior |
-| --- | --- | --- |
-| Queries and subscriptions | Use the library's REQ handling and EOSE timer; keep subscription completion separate from socket health | Observe real EOSE by subscription ID. A long-lived inbox can use the library's timeout; strict catalog, pagination and recovery reads reject timeout or a page that lost wire entries during validation. |
-| Publishing and NIP-42 | Use the library's publication and ACK machinery. On authentication, replay the original signed event or subscription demand. | Require a boolean `true` ACK, share in-flight publishes of the same event per relay, and keep authentication scoped to the current challenge and exact relay URL. |
-| Reconnect | Preserve logical demand across physical connections and discard callbacks from retired connections | Chirli's managed inbox alone schedules per-relay backoff and recovery. The library's automatic reconnect is disabled so it cannot independently replay the same subscription. |
-
-The adapter does not import browser or mobile lifecycle code. Hosted relay behavior, network changes and long-duration outages should still be validated separately from the local tests.
+Chirli uses one nostr-tools `AbstractRelay` per relay URL. The Node WebSocket adapter preserves the configured path and query. The library handles framing, ping/pong, event verification and acknowledgements (ACKs). Chirli manages reconnects and recovery, so the library's automatic reconnect is disabled.
 
 ### Authentication attempts and query isolation
 
-As in Jumble's `src/lib/relay-publication.ts` and PsstPsst's `publishToRelay`, a logical publication has at most one authentication retry and always resends the original signed event. A challenge can arrive without rejecting the original EVENT. In that case Chirli resends through the library's public `send()` while retaining the existing ACK promise; it does not overwrite the library's same-ID ACK slot. Concurrent same-event callers share one physical attempt and one resend. Neither authentication nor retransmission renews the overall operation deadline. A new challenge cannot make a publication loop indefinitely.
+A publication succeeds only on a positive ACK (boolean `true`). Concurrent calls publishing the same event to the same relay share one attempt. If the relay requests NIP-42 authentication, Chirli checks the signed response against the current challenge and exact relay URL. It resends the original signed event at most once, within the original deadline.
 
-Each replacement REQ receives a fresh physical subscription ID, as in the reference clients' resubscribe paths. Retired IDs, callbacks and EOSE frames cannot complete its replacement. A strict query clears its local page buffer and wire/accepted counters for each actual attempt, returning only the attempt completed by real EOSE. Per-relay merge behavior is unchanged. Validation drops still fail strict reads rather than turning a saturated dirty page into a short complete page.
-
-The installed library caches `auth()` across challenges. Chirli therefore builds the exact-URL NIP-42 template, validates the signer's result, and uses the library publication/ACK machinery with an AUTH-only send adaptation. ACKs must be exactly boolean `true`. This uses no private library fields and creates no additional physical connection. The library alone owns subscription EOSE timers; cancellation detaches `oneose`, calls public `receivedEose()` solely to clear that timer, and closes the subscription without claiming a wire EOSE.
+Each retried query starts with a fresh subscription ID and an empty page buffer. Late events and EOSE frames from previous attempts are ignored. Strict queries reject incomplete pages, including pages that lost events during validation.
 
 ### Malformed-frame logging boundary
 
@@ -159,4 +134,4 @@ The adapter performs a native JSON syntax preflight, rejects non-array/unknown c
 
 There is a deliberate cost: valid EVENT JSON is decoded by the syntax preflight and again by nostr-tools. This small native framing guard is needed because the installed dependency has no public logger-suppression hook for parser failures. It does not add a second Nostr dispatcher, signature implementation, physical pool or EOSE timer. No global console patch or private library field is used. The previously reproduced malformed-EVENT URL-query warning path is covered by regressions; this is not an independent audit of every future dependency diagnostic.
 
-Closing pending operations fences their results, but nostr-tools 2.26.0 can retain ACK/keepalive timeout handles until their configured deadline. This may briefly delay Node process exit; Chirli does not reach into private timer maps to cancel them. Browser/mobile background scheduling and network-online state from the reference apps are not transplanted into this headless SDK.
+Closing pending operations fences their results, but nostr-tools 2.26.0 can retain ACK/keepalive timeout handles until their configured deadline. This may briefly delay Node process exit; Chirli does not reach into private timer maps to cancel them.

@@ -5,7 +5,7 @@ import { npubEncode, nsecEncode } from "nostr-tools/nip19";
 import { ConfigurationError, configuration, identityList } from "./config.js";
 const usage = `Create a NEW bot identity and encrypted-storage key, without connecting to any relay.
 Usage: npm run bot:init [-- --relays wss://YOUR_RELAY,wss://ANOTHER_RELAY]
-Omitting relay flags uses separate PsstPsst DM/read/write/discovery defaults; initialization itself makes no network calls.
+Omit relay flags to let the bot discover relay lists at startup. Setup makes no network calls.
 Options: --dm-relays URL,URL  --read-relays URL,URL  --write-relays URL,URL  --discovery-relays URL,URL
          --file .env.chirli  --database .chirli/bot.sqlite  --allow HEX_IDENTITY,HEX_IDENTITY
          --mode nip4e

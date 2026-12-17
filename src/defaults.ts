@@ -1,11 +1,11 @@
-/** PsstPsst-derived DM defaults; nip17.com intentionally excluded. Availability is not guaranteed. */
+/** Fallback inbox for accounts without a configured or advertised DM relay list. */
 export const DEFAULT_DM_RELAYS: readonly string[] = Object.freeze([
   "wss://relay.psstpsst.chat/",
   "wss://nos.lol/",
   "wss://relay.ditto.pub/",
 ]);
 
-/** PsstPsst's loadAccountReadRelays/loadAccountWriteRelays fall back to DISCOVERY_RELAYS. */
+/** Read, write and discovery roles share the same default relay URLs. */
 export const DEFAULT_READ_RELAYS: readonly string[] = Object.freeze([
   "wss://nos.lol/",
   "wss://relay.primal.net/",

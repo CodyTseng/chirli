@@ -22,7 +22,7 @@ export async function runLive<S = Record<string, unknown>>(
 ) {
   if (process.argv.includes("--help")) {
     console.log(`${name} live DM bot. ${hint}
-No environment variables required: a persistent identity and plaintext local storage are created automatically; PsstPsst DM and read/write relay defaults are used; registered public commands are announced.
+With no configuration, the bot creates or reuses a local identity, stores data in plaintext, discovers relay lists and announces registered commands.
 Start with npm run bot:${name}. It stays running until Ctrl+C / SIGTERM.
 See examples/live/README.md for persistent keys, bunker, allowlist and relay setup.`);
     return;

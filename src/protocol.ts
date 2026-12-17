@@ -240,7 +240,7 @@ export const standardEnvelope: EnvelopePolicy = {
   },
 };
 
-/** Accept standard seals or the explicit, authenticated PsstPsst split-key extension. */
+/** Use the verified seal's n tag when present, otherwise its author. */
 export const compatibilityEnvelope: EnvelopePolicy = {
   ...standardEnvelope,
   senderKey: (seal) => {
@@ -249,7 +249,7 @@ export const compatibilityEnvelope: EnvelopePolicy = {
   },
 };
 
-/** PsstPsst requires n even when the sender encrypts with its identity key. */
+/** Include the n tag even when the identity key also handles encryption. */
 export const identitySplitEnvelope: EnvelopePolicy = {
   ...compatibilityEnvelope,
   tags: (identity) => [["n", identity.pubkey]],

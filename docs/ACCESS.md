@@ -5,7 +5,7 @@ Register `allowlist` as ordinary middleware to control which authenticated sende
 ```ts
 import { Bot, allowlist } from "chirli";
 
-const bot = new Bot({ signer, dm: true, database: "./chirli.sqlite" });
+const bot = new Bot({ signer, dm: true });
 bot.use(allowlist([trustedIdentityPubkey]));
 ```
 

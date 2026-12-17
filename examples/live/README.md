@@ -25,15 +25,7 @@ After the ready banner, send `/ping` to the printed npub from another NIP-17 acc
 | CHIRLI_MODE | Identity-key nip17; both receive protocols accepted |
 | CHIRLI_ALLOWLIST | Accept all authenticated incoming identities; an explicitly empty value denies all |
 
-Default relays, derived from PsstPsst's `src/lib/nostr/relay-url.ts` DEFAULT_DM_RELAYS:
-
-```text
-wss://relay.psstpsst.chat/
-wss://nos.lol/
-wss://relay.ditto.pub/
-```
-
-These are configuration defaults, not guarantees about operators or availability. Starting a live bot uses these public relays unless you override them. Automated tests use local relays instead. At least one replica must be healthy; partial discovery/ACK/readiness limits are documented in [RELAYS.md](../../docs/RELAYS.md).
+See [relay roles](../../docs/RELAYS.md) for the default URLs, how Chirli discovers existing inboxes and what happens when only some relays respond. Automated tests use local relays.
 
 Plaintext **local storage** does not change DM encryption: wire messages still use NIP-44/seal/giftwrap encryption and verification. Without a storageKey, adapters/local files can read or alter stored message and session values. Treat the database, identity file and backups as private. New directories use 0700 and files 0600; this is not a hardware vault.
 
@@ -115,7 +107,7 @@ If startup exits, diagnostics use its failing phase, such as `[error][startup]`,
 
 ## Separate relay roles
 
-Optional `CHIRLI_DM_RELAYS`, `CHIRLI_READ_RELAYS`, `CHIRLI_WRITE_RELAYS`, `CHIRLI_DISCOVERY_RELAYS` override each role independently (comma-separated URLs). `CHIRLI_RELAYS` is a common-list shorthand for omitted roles. Omitted DM, read, and write settings first use the account’s verified relay announcements. The runner queries the configured write relays for kind 10050 or uses discovery if none are configured. If no inbox announcement exists, it uses and announces the three defaults above. The read and write fallback uses the same list as discovery. Default discovery uses `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://relay.ditto.pub/` and `wss://offchain.pub/`, matching PsstPsst's read/write fallback. An explicit empty read or discovery list disables that role. DM and write lists must be nonempty.
+Optional `CHIRLI_DM_RELAYS`, `CHIRLI_READ_RELAYS`, `CHIRLI_WRITE_RELAYS`, `CHIRLI_DISCOVERY_RELAYS` override each role independently (comma-separated URLs). `CHIRLI_RELAYS` is a common-list shorthand for omitted roles. Omitted DM, read, and write settings first use the account’s verified relay announcements. The runner queries the configured write relays for kind 10050 or uses discovery if none are configured. If no inbox announcement exists, it uses and announces the [default DM relays](../../docs/RELAYS.md#how-the-bot-chooses-a-dm-inbox). The read and write fallback uses the same list as discovery. Default discovery uses `wss://nos.lol/`, `wss://relay.primal.net/`, `wss://relay.ditto.pub/` and `wss://offchain.pub/`. An explicit empty read or discovery list disables that role. DM and write lists must be nonempty.
 
 `bot:init` accepts `--dm-relays`, `--read-relays`, `--write-relays`, and `--discovery-relays` (or common `--relays`). It saves the supplied relay options without contacting any relays. Pass `--discovery-relays ""` to disable the extra announcements. Public command declarations include their full metadata/scopes. The live runner publishes every registered definition. In your own application, `announceCommands: false` leaves the entire remote catalog untouched. Publication can partially succeed; it is not atomic or proof of indexing/delivery. See [relay roles and retry](../../docs/RELAYS.md).
 
