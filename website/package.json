@@ -14,7 +14,8 @@
   "devDependencies": {
     "astro": "7.5.2",
     "highlight.js": "11.11.1",
-    "markdown-it": "14.3.4"
+    "markdown-it": "14.3.4",
+    "sharp": "0.35.6"
   },
   "overrides": {
     "css-what": "8.1.0"

@@ -5,7 +5,7 @@ import bird from '../bird.svg?raw';
 import { renderPage, pages } from '../content.js';
 const chapters=renderPage(pages.find(p=>p[0]==='tutorial')).sections.filter(s=>/^\d+\. /.test(s.title));
 ---
-<Layout id="overview" title="Overview">
+<Layout id="overview">
   <div class="home">
     <section class="hero">
       <div>

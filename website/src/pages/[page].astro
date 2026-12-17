@@ -11,11 +11,11 @@ export function getStaticPaths() {
   );
 }
 const { item, group } = Astro.props;
-const [id,title,,file] = item;
+const [id,,,file] = item;
 const { body, sections } = renderPage(item);
 const headings = sections.filter(section => section.level === "h2");
 ---
-<Layout id={id} title={title}>
+<Layout id={id}>
   <div class="reader" id="top">
     <article class="prose">
       <div class="page-tools">

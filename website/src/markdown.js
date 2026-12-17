@@ -1,39 +1,8 @@
 import { readFileSync } from "node:fs";
 import { groups, pages, pageSource, resolveLink } from "./content.js";
+import { metadata, origin, canonicalOrigin, pagePath } from "./site.js";
 
 const { version } = JSON.parse(readFileSync("../package.json", "utf8"));
-const site = process.env.SITE_URL || process.env.CF_PAGES_URL;
-export const origin = site ? new URL(site).origin : "";
-if (
-  site &&
-  (!/^https?:\/\//.test(origin) || ![origin, origin + "/"].includes(site))
-)
-  throw new Error(
-    "Use a site origin such as https://docs.example.com for SITE_URL",
-  );
-
-const summary = {
-  overview: "Framework capabilities and the six tutorial chapters.",
-  tutorial:
-    "Build a TypeScript bot that handles public replies and encrypted DMs.",
-  meetup: "Publish an event and answer public and private commands.",
-  shopping: "Keep a separate shopping list for each sender.",
-  examples: "Find runnable examples by task.",
-  sessions: "Store state per private conversation or public thread.",
-  public: "Filter notes and comments, target commands and follow threads.",
-  access: "Restrict senders with middleware or check one command.",
-  relays: "Configure relay roles, discovery and account announcements.",
-  storage: "Choose a message backend and protect local data.",
-  recovery: "Handle disconnects, history and delivery retries.",
-  live: "Run and troubleshoot the repository’s live examples.",
-  api: "Look up Bot options, methods, context, arguments and errors.",
-  commands: "Publish, discover and parse NIP-CD command definitions.",
-  signers: "Use a local key or remote signer.",
-  protocols: "Understand NIP-17 and limited NIP-4E compatibility.",
-  architecture: "Trace events from intake through dispatch and storage.",
-  security: "Review security boundaries and report vulnerabilities.",
-  contributing: "Build, test and contribute to Chirli.",
-};
 
 function index() {
   const lines = [
@@ -46,7 +15,9 @@ function index() {
   for (const [group, items] of Object.entries(groups)) {
     lines.push("", "## " + group, "");
     for (const [id, label] of items)
-      lines.push(`- [${label}](${origin}/${id}.md) · ${summary[id]}`);
+      lines.push(
+        `- [${label}](${origin}/${id}.md) · ${metadata[id].description}`,
+      );
   }
   lines.push(
     "",
@@ -82,11 +53,10 @@ export function documents() {
     "llms-full.txt",
     [`# Chirli SDK ${version}\n`, ...sections].join("\n---\n\n"),
   );
-  if (origin) {
-    files.set("robots.txt", `Sitemap: ${origin}/sitemap.xml\n`);
+  if (canonicalOrigin) {
+    files.set("robots.txt", `Sitemap: ${canonicalOrigin}/sitemap.xml\n`);
     const urls = pages.map(
-      ([id]) =>
-        `  <url><loc>${origin}/${id === "overview" ? "" : id + "/"}</loc></url>`,
+      ([id]) => `  <url><loc>${canonicalOrigin}${pagePath(id)}</loc></url>`,
     );
     files.set(
       "sitemap.xml",

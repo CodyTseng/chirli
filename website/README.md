@@ -21,7 +21,18 @@ Give the agent `/llms.txt` on your docs domain. It lists the SDK version and lin
 
 Each page links to its Markdown in the HTML head and in the **Markdown** link next to **Copy as Markdown**. The home page uses `/overview.md`. These files work without JavaScript and preserve the original code blocks. Links between guides open Markdown. Links to example source files open the raw files on GitHub.
 
-For a custom domain, set `SITE_URL` to the public origin (for example, `https://docs.example.com`) in the build environment. The build uses `CF_PAGES_URL` when `SITE_URL` is absent. With either value it writes absolute links, `sitemap.xml` and `robots.txt`. With neither it uses root-relative links and omits those two files.
+## Search and link previews
+
+Set `SITE_URL` to the public origin in your production build environment. Use the HTTPS address readers should see in search results, without a path. To test locally, run this from `website/` with your own domain in place of the example.
+
+```sh
+SITE_URL=https://docs.example.com npm run build
+```
+
+The build uses the same public address for canonical links, structured data, share previews and the HTML pages in `sitemap.xml`. The generated `robots.txt` links to that sitemap. On Cloudflare Pages, the generated [response headers](https://developers.cloudflare.com/pages/configuration/headers/) point each Markdown file to its HTML page for indexing. The search data and combined text carry `noindex` and remain available for direct requests.
+
+- With only [`CF_PAGES_URL`](https://developers.cloudflare.com/pages/configuration/build-configuration/#environment-variables), AI links use that deployment. For an address like `https://abc123.example.pages.dev`, search and sharing use the stable `https://example.pages.dev` address. Set `SITE_URL` explicitly for a custom domain.
+- Without either variable, local builds use root-relative links and omit canonical URLs, structured data, the sitemap and `robots.txt`.
 
 ## Deploy to Cloudflare Pages
 
@@ -37,7 +48,8 @@ Connect the repository to Pages and use these [build settings](https://developer
 | Root directory | `website` |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
-| Environment variable | `NODE_VERSION=24` |
+| Node version | `NODE_VERSION=24` |
+| Production environment variable | `SITE_URL` set to your public docs origin |
 
 Keep the default build watch paths so changes to the Markdown outside `website/` also trigger builds. The site needs no server adapter, database, Nostr credentials or relay access.
 
@@ -50,7 +62,7 @@ npx wrangler@4.175.0 login
 npx wrangler@4.175.0 pages project create chirli-docs --production-branch main
 ```
 
-To build, check and upload to the production branch in one step, run:
+Set `SITE_URL` in your shell before building or uploading. To build, check and upload to the production branch in one step, run:
 
 ```sh
 npm run deploy -- --project-name chirli-docs --branch main
@@ -66,4 +78,4 @@ Edit the original Markdown to update the site.
 - **Meetup bot** uses the [A meetup bot section](../README.md#a-meetup-bot) of the repository README, up to the Tutorial heading.
 - **Shopping list bot** uses [examples/shopping.md](../examples/shopping.md).
 
-To add a page, register its route, label, icon and Markdown path in [src/content.js](src/content.js). Add a one-line description in [src/markdown.js](src/markdown.js) for the AI index. Only registered pages are rendered. Links between pages resolve locally, while source files link to GitHub.
+To add a page, register its route, label, icon and Markdown path in [src/content.js](src/content.js). Add a search title and description in [src/site.js](src/site.js). The AI index shares that description. Only registered pages are rendered. Links between pages resolve locally, while source files link to GitHub.

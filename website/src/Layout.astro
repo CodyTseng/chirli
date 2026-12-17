@@ -2,7 +2,21 @@
 import './style.css';
 import {groups, repo} from './content.js';
 import icons from './icons.svg?raw';
-const { id, title } = Astro.props;
+import { metadata, canonicalOrigin as origin, pagePath } from './site.js';
+const { id } = Astro.props;
+const home = id === 'overview';
+const missing = id === 'missing';
+const page = missing ? { title: 'Page not found' } : metadata[id];
+const title = home ? page.title : page.title + ' | Chirli Docs';
+const canonical = !missing && origin ? origin + pagePath(id) : undefined;
+const site = { '@type': 'WebSite', name: 'Chirli Docs', url: origin + '/' };
+const data = home ? site : {
+  '@type': 'TechArticle',
+  headline: page.title,
+  url: canonical,
+  isPartOf: site,
+  about: { '@type': 'SoftwareSourceCode', name: 'Chirli', codeRepository: repo },
+};
 ---
 <!doctype html>
 <html lang="en">
@@ -10,10 +24,33 @@ const { id, title } = Astro.props;
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
-  {id !== "missing" && <link rel="alternate" type="text/markdown" href={'/' + id + '.md'}/>}
+  {!missing && <link rel="alternate" type="text/markdown" href={'/' + id + '.md'}/>}
   <link rel="help" type="text/plain" href="/llms.txt" title="Documentation index for AI agents"/>
-  <title>{title} · Chirli Docs</title>
-  <meta name="description" content={title+" | Documentation for Chirli, a Nostr bot framework for JavaScript and TypeScript."}/>
+  <title>{title}</title>
+  {missing ? <meta name="robots" content="noindex"/> : (
+    <>
+      <meta name="description" content={page.description}/>
+      <meta property="og:site_name" content="Chirli Docs"/>
+      <meta property="og:type" content={home ? 'website' : 'article'}/>
+      <meta property="og:title" content={title}/>
+      <meta property="og:description" content={page.description}/>
+      <meta name="twitter:card" content="summary"/>
+      {canonical && (
+        <>
+          <link rel="canonical" href={canonical}/>
+          <meta property="og:url" content={canonical}/>
+          <meta property="og:image" content={origin + '/logo.png'}/>
+          <meta property="og:image:alt" content="Chirli bird logo"/>
+          <script type="application/ld+json" is:inline set:html={JSON.stringify({
+            '@context': 'https://schema.org',
+            ...data,
+            description: page.description,
+            inLanguage: 'en',
+          }).replaceAll('<', '\\u003c')}/>
+        </>
+      )}
+    </>
+  )}
   <script is:inline>
     try {document.documentElement.dataset.theme = localStorage.getItem('chirli-theme') || 'light'} catch {}
   </script>
@@ -35,7 +72,7 @@ const { id, title } = Astro.props;
     <nav id="sidebar" aria-label="Documentation">
       {Object.entries(groups).map(([group,items])=>
         <section><h2>{group}</h2>{items.map(([key,name,symbol])=>
-          <a href={key==='overview'?'/':'/'+key+'/'} aria-current={key===id?'page':undefined}>
+          <a href={pagePath(key)} aria-current={key===id?'page':undefined}>
             <svg class="icon"><use href={'#i-'+symbol}/></svg>{name}
           </a>)}</section>)}
     </nav>

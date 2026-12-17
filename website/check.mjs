@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, sep } from "node:path";
 import MarkdownIt from "markdown-it";
 import { pages, pageSource } from "./src/content.js";
-import { origin } from "./src/markdown.js";
+import { canonicalOrigin, origin } from "./src/site.js";
 
 const root = "dist";
 const routes = new Map();
@@ -50,8 +50,62 @@ function collectLinks(path, text) {
 assert(!index.includes("undefined"), "Missing AI index description");
 collectLinks("/llms.txt", index);
 assert(index.includes(`(${origin}/llms-full.txt)`));
-const sitemap = origin && read("sitemap.xml");
-if (origin) assert(read("robots.txt").includes(origin + "/sitemap.xml"));
+const headers = read("_headers").replaceAll("\r\n", "\n");
+assert(headers.includes("/*.md\n  Content-Type: text/markdown"));
+const missing = read("404.html");
+assert(missing.includes('name="robots" content="noindex"'));
+assert(!missing.includes('rel="canonical"'));
+const sitemap = canonicalOrigin && read("sitemap.xml");
+if (canonicalOrigin) {
+  assert(read("robots.txt").includes(canonicalOrigin + "/sitemap.xml"));
+  assert.equal(sitemap.match(/<loc>/g)?.length, pages.length);
+  assert(routes.has("/logo.png"));
+} else {
+  assert(!routes.has("/sitemap.xml") && !routes.has("/robots.txt"));
+}
+const titles = new Set();
+const summaries = new Set();
+function checkMetadata(html, route, path) {
+  const head = html.split("</head>")[0];
+  const title = head.match(/<title>([^<]+)<\/title>/)?.[1];
+  const description = head.match(/name="description" content="([^"]+)"/)?.[1];
+  assert(title && !titles.has(title), "Missing or duplicate title: " + route);
+  assert(
+    description && !summaries.has(description),
+    "Missing or duplicate description: " + route,
+  );
+  titles.add(title);
+  summaries.add(description);
+  assert(head.includes(`property="og:title" content="${title}"`), route);
+  assert(
+    head.includes(`property="og:description" content="${description}"`),
+    route,
+  );
+  assert(!head.includes("noindex"), route);
+  if (!canonicalOrigin) {
+    assert(
+      !head.includes('rel="canonical"') && !head.includes('property="og:url"'),
+      route,
+    );
+    return;
+  }
+  const url = canonicalOrigin + route;
+  assert(sitemap.includes(`<loc>${url}</loc>`), route);
+  assert(headers.includes(`${path}\n  Link: <${url}>; rel="canonical"`), path);
+  assert(head.includes(`rel="canonical" href="${url}"`), route);
+  assert(head.includes(`property="og:url" content="${url}"`), route);
+  assert(
+    head.includes(`property="og:image" content="${canonicalOrigin}/logo.png"`),
+    route,
+  );
+  const json = head.match(
+    /<script type="application\/ld\+json">(.+?)<\/script>/s,
+  );
+  assert(json, "Missing structured data: " + route);
+  const data = JSON.parse(json[1]);
+  assert.equal(data.url, url);
+  assert.equal(data["@type"], route === "/" ? "WebSite" : "TechArticle");
+}
 for (const page of pages) {
   const [id] = page;
   const route = id === "overview" ? "/" : `/${id}/`;
@@ -67,7 +121,7 @@ for (const page of pages) {
     route,
   );
   assert(index.includes(`(${origin}${path})`), `Missing index entry: ${path}`);
-  if (origin) assert(sitemap.includes(`<loc>${origin}${route}</loc>`), route);
+  checkMetadata(html, route, path);
   assert(
     body.startsWith("# ") &&
       full.includes(`Source: ${origin}${path}\n\n${body}`),
@@ -80,6 +134,9 @@ for (const page of pages) {
   // Markdown fragments correspond to section IDs on the HTML page.
   routes.set(path, routes.get(route));
 }
+console.log(
+  `Verified ${titles.size} page titles and descriptions${canonicalOrigin ? ", canonical URLs and structured data" : ""}.`,
+);
 console.log(
   `Verified ${pages.length} Markdown pages, ${examples} code blocks, AI index and full text.`,
 );
