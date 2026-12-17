@@ -87,6 +87,7 @@ try {
     "dist/storage-sqlite.js",
     "dist/message-storage.js",
     "dist/message-storage-sqlite.js",
+    "docs/logo.svg",
     "docs/API.md",
     "docs/TUTORIAL.md",
     "docs/SESSIONS.md",
@@ -98,7 +99,7 @@ try {
   }
   for (const file of files) {
     assert.ok(
-      /^(dist\/|docs\/(API|TUTORIAL|SIGNERS|RECOVERY|NIP-CD|INTEROPERABILITY|KEYS|STORAGE|SESSIONS|RELAYS|ACCESS|PUBLIC)\.md$|package\.json$|README\.md$|ARCHITECTURE\.md$|LICENSE$|SECURITY\.md$|CONTRIBUTING\.md$)/.test(
+      /^(dist\/|docs\/logo\.svg$|docs\/(API|TUTORIAL|SIGNERS|RECOVERY|NIP-CD|INTEROPERABILITY|KEYS|STORAGE|SESSIONS|RELAYS|ACCESS|PUBLIC)\.md$|package\.json$|README\.md$|ARCHITECTURE\.md$|LICENSE$|SECURITY\.md$|CONTRIBUTING\.md$)/.test(
         file,
       ),
       `Unexpected package file: ${file}`,

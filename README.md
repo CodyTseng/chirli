@@ -1,4 +1,4 @@
-# Chirli
+# <img src="./docs/logo.svg" alt="" width="52" height="52" align="middle"> Chirli
 
 Chirli is a **Nostr bot framework for JavaScript and TypeScript**. Use it to build a private assistant, answer public support questions or send a DM when an order ships.
 
