@@ -252,6 +252,7 @@ const recover: () => Promise<HistorySyncResult[]> = () => bot.syncHistory();
     recursive: true,
   });
   for (const name of [
+    "shopping",
     "commands",
     "history",
     "session",
@@ -262,7 +263,6 @@ const recover: () => Promise<HistorySyncResult[]> = () => bot.syncHistory();
     "interop",
     "storage",
     "allowlist",
-    "local",
     "public",
     "async-reply",
   ]) {

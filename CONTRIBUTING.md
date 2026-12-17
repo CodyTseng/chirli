@@ -11,7 +11,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-`check` builds from a clean `dist/`, checks all TypeScript, runs tests, executes twelve offline examples, and checks an actual npm tarball in an isolated consumer. The npm tarball contains the SDK and documentation. The check runs demos and live CLI help from the checkout against the packed SDK. Local WebSocket tests and the loopback demo need permission to bind loopback sockets. No public relays, account keys, or paid APIs are required.
+`check` builds from a clean `dist/`, checks all TypeScript, runs tests, executes thirteen offline examples, and checks an actual npm tarball in an isolated consumer. The npm tarball contains the SDK and documentation. The check runs demos and live CLI help from the checkout against the packed SDK. Network integration tests use temporary loopback sockets. No public relays, account keys, or paid APIs are required.
 
 Run `npm run pack:release` to build, verify, and write the release tarball to the checkout. The checkout manifest is private and keeps the development scripts. Publish the verified tarball with `npm publish ./chirli-<version>.tgz`.
 

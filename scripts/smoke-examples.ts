@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 const examples = [
+  "shopping",
   "commands",
   "history",
   "session",

@@ -42,7 +42,7 @@ Run one profile at a time per account/database:
 
 Session example: `/start` -> `What is your name?`, `Ada` -> `Nice to meet you, Ada.`, `hello` -> `Hello Ada, visit 1.`. Restart and send another message to get visit 2. Notes are bounded local-history queries, including valid recovered `/remember` messages, not a complete remote archive.
 
-The finite offline walkthroughs remain in the parent folder. `npm run examples:smoke` executes those without network access; `npm run example:local` uses two loopback relays.
+Run `npm run examples:smoke` to check the [offline examples](../README.md) without network access.
 
 ## Optional configuration
 

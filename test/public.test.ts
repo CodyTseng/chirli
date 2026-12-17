@@ -27,6 +27,7 @@ import {
   threadStructure,
   commentReply,
 } from "../src/public-thread.js";
+import { testRelay } from "./relay.js";
 import { relayFrames } from "./relay-frames.js";
 import { MemoryRelay } from "../examples/_support.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -260,9 +261,8 @@ test("public replies merge p/P recipients' read relays with write and source rel
 });
 
 test("a recipient ACK cannot complete a public retry, and discovered loopback aliases are blocked", async () => {
-  const { createLocalRelay } = await import("../examples/_relay.js");
-  const write = await createLocalRelay(),
-    read = await createLocalRelay();
+  const write = await testRelay(),
+    read = await testRelay();
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
     database: ":memory:",
@@ -527,10 +527,9 @@ test("explicit scopes require supported, distinct kinds and can be registered wi
 });
 
 test("public input can use the same relays that NIP-65 advertises for reading", async () => {
-  const { createLocalRelay } = await import("../examples/_relay.js");
   const { WebSocketTransport } = await import("../src/index.js");
-  const read = await createLocalRelay(),
-    write = await createLocalRelay(),
+  const read = await testRelay(),
+    write = await testRelay(),
     publisher = new WebSocketTransport(1000);
   const bot = new Bot({
     signer: nsecSigner(generateSecretKey()),
@@ -713,9 +712,8 @@ test("coordinate roots batch both coordinate kinds and direct replies preserve t
 test("loopback replicas reconnect without replaying old public commands or duplicating live ones", {
   timeout: 10000,
 }, async () => {
-  const { createLocalRelay } = await import("../examples/_relay.js"),
-    one = await createLocalRelay(),
-    two = await createLocalRelay();
+  const one = await testRelay(),
+    two = await testRelay();
   const { WebSocketTransport } = await import("../src/index.js");
   const relays = [one.url, two.url],
     bot = new Bot({
