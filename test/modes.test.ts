@@ -248,7 +248,7 @@ test("identity-key discovery authenticates NIP-4E and uses own DM relay fallback
 for (const mode of ["nip4e", "nip17"] as const) {
   test(`${mode}: shared Bot/session/history/lifecycle and persistent outbox`, async () => {
     const relay = await testRelay(),
-      dir = await mkdtemp(join(tmpdir(), `psst-${mode}-`));
+      dir = await mkdtemp(join(tmpdir(), `chirli-${mode}-`));
     const identity = mode === "nip17" ? localNip17Identity : localIdentity;
     const a = identity(),
       b = identity(),
@@ -443,7 +443,7 @@ test("standard publication uses advertised recipient relays, never discovery fal
 
 test("mode namespace isolates claimed inputs, accepted history, outbox, sessions and checkpoints on restart", async () => {
   const relay = await testRelay(),
-    dir = await mkdtemp(join(tmpdir(), "psst-mode-scope-"));
+    dir = await mkdtemp(join(tmpdir(), "chirli-mode-scope-"));
   const secret = generateSecretKey(),
     split = localNip17Identity(secret),
     pure = localNip17Identity(secret),

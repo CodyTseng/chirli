@@ -1,6 +1,6 @@
 # NIP-17 and NIP-4E interoperability
 
-Both modes use the account identity for NIP-44 operations. A Bot can receive standard NIP-17 and PsstPsst NIP-4E messages addressed to its identity key.
+Both modes use the account identity for NIP-44 operations. A Bot can receive standard NIP-17 and NIP-4E messages addressed to its identity key.
 
 ## Key selection and envelopes
 
@@ -14,6 +14,6 @@ The default `nip17` mode uses standard seals for self copies. The `nip4e` mode a
 
 ## References and example
 
-Chirli's extension behavior follows the [PsstPsst profile](https://psstpsst.chat/docs/private-messages/) and the [NIP-4E draft](https://github.com/nostr-protocol/nips/pull/1647). The standard envelope uses [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) and [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md).
+For the encryption key extension, see the [NIP-4E draft](https://github.com/nostr-protocol/nips/pull/1647). The standard envelope uses [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md), [NIP-59](https://github.com/nostr-protocol/nips/blob/master/59.md) and [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md).
 
-Run `npm run example:interop` after building for an offline mixed-mode command and reply. The [contributor guide](../CONTRIBUTING.md) describes the optional interop fixtures and tests.
+Run `npm run example:interop` after building for an offline mixed-mode command and reply.

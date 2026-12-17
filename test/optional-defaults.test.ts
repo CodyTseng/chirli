@@ -43,7 +43,7 @@ async function until(
   assert.fail(`timeout: ${details()}`);
 }
 
-test("SDK/live defaults use PsstPsst-derived DM relays excluding nip17.com without making network calls", async () => {
+test("SDK and live examples use the same DM defaults without making network calls", async () => {
   const config = configuration({});
   assert.deepEqual(config.relays, defaults);
   assert.deepEqual(DEFAULT_DM_RELAYS, defaults);

@@ -25,5 +25,4 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Build, types, local tests, examples and package consumer
         run: npm run check
-        # Optional sibling Go-relay tests skip when PSST_RELAY_BIN is unset.
         # No registry publishing, public relay or AI credentials are used.

@@ -98,7 +98,7 @@ try {
   }
   for (const file of files) {
     assert.ok(
-      /^(dist\/|docs\/(API|TUTORIAL|SIGNERS|RECOVERY|NIP-CD|INTEROPERABILITY|KEYS|STORAGE|SESSIONS|RELAYS|ACCESS|PUBLIC)\.md$|package\.json$|README\.md$|ARCHITECTURE\.md$|THIRD_PARTY_NOTICES\.md$|LICENSE$|SECURITY\.md$|CONTRIBUTING\.md$)/.test(
+      /^(dist\/|docs\/(API|TUTORIAL|SIGNERS|RECOVERY|NIP-CD|INTEROPERABILITY|KEYS|STORAGE|SESSIONS|RELAYS|ACCESS|PUBLIC)\.md$|package\.json$|README\.md$|ARCHITECTURE\.md$|LICENSE$|SECURITY\.md$|CONTRIBUTING\.md$)/.test(
         file,
       ),
       `Unexpected package file: ${file}`,

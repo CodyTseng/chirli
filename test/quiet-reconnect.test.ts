@@ -146,7 +146,7 @@ test("disabled reconnect and explicit authentication rejection still report imme
   }
 });
 
-test("default retries follow the PsstPsst steps and short successful connections do not reset backoff", async (ctx) => {
+test("default retries back off to 60 seconds and brief connections do not reset the delay", async (ctx) => {
   ctx.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture({ jitter: 0 });
   try {

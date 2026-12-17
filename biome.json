@@ -13,8 +13,7 @@
       "examples/**/*.ts",
       "scripts/**/*.js",
       "scripts/**/*.mjs",
-      "scripts/**/*.ts",
-      "!!test/fixtures"
+      "scripts/**/*.ts"
     ]
   },
   "formatter": {

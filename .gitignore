@@ -3,11 +3,8 @@ dist/
 *.sqlite*
 *.db*
 .env*
-.fixture-upstream.ts
 *.tgz
 coverage/
-
-.interop-upstream-*.ts
 
 .chirli/
 
