@@ -18,7 +18,7 @@ import type {
 export class SQLiteStorage implements StorageAdapter {
   private db: DatabaseSync;
 
-  constructor(path = "psstpsst.sqlite") {
+  constructor(path: string) {
     if (path !== ":memory:") closeSync(openSync(path, "a", 0o600));
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;

@@ -6,7 +6,7 @@ Business conversation state uses `ctx.session`. A Bot can supply a `sessionStore
 
 ## Configuration
 
-Bot uses `sqliteMessageStorage` by default, with message records in the same database file as the internal tables. `:memory:` keeps both stores in memory. To choose a separate message database:
+By default, the Bot stores internal state and message history in `chirli.sqlite` in the working directory. Set `database: ":memory:"` to keep both stores in memory. With an in-memory database, downloaded attachments still go to disk under `chirli.sqlite.attachments` unless you set `attachmentDirectory`. To choose a separate message database:
 
 ```ts
 import { Bot, sqliteMessageStorage } from "chirli";

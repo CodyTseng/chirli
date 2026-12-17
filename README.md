@@ -35,11 +35,7 @@ const nsec = process.env.CHIRLI_NSEC;
 if (!nsec) throw new Error("Set CHIRLI_NSEC for the bot account");
 
 const signer = nsecSigner(nsec);
-const bot = new Bot({
-  signer,
-  dm: true,
-  database: "./chirli.sqlite",
-});
+const bot = new Bot({ signer, dm: true });
 
 bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
   await ctx.reply("pong");
@@ -64,7 +60,7 @@ try {
 
 Run `node bot.mjs`. Send a new DM after the public key appears. `/ping` replies `pong`, and `hello` replies `Try /ping`. The bot accepts all senders unless you [restrict access](docs/ACCESS.md).
 
-DMs are encrypted in transit. Local messages and sessions are **plaintext by default**. Keep the same account, database and optional `storageKey` across restarts. Run one process per account database. [Storage](docs/STORAGE.md) · [Remote signers](docs/SIGNERS.md#remote-bunker)
+DMs are encrypted in transit. Chirli stores messages and sessions in `chirli.sqlite` in the working directory, **in plaintext by default**. Keep the same account, database and optional `storageKey` across restarts. Run one process per account database. [Storage](docs/STORAGE.md) · [Remote signers](docs/SIGNERS.md#remote-bunker)
 
 ## Choose how events reach the Bot
 

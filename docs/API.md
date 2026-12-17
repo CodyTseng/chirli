@@ -19,11 +19,7 @@ Use Node.js 24+ and ESM. Import SDK values and types from `"chirli"`. Start with
 import { Bot, nsecSigner } from "chirli";
 
 const signer = nsecSigner(nsecFromYourSecretManager);
-const bot = new Bot({
-  signer,
-  dm: true,
-  database: "./chirli.sqlite",
-});
+const bot = new Bot({ signer, dm: true });
 bot.command({ command: "ping", scopes: ["kind:14"] }, async (ctx) => {
   await ctx.reply("pong");
 });
@@ -40,7 +36,7 @@ Supply a signer and choose inputs. Register handlers before starting. `bot.mode`
 | Option | Contract |
 | --- | --- |
 | `signer` | Required signing and account-key NIP-44 capabilities; see [signers](SIGNERS.md) |
-| `database` | SQLite path; default `psstpsst.sqlite`; `:memory:` is ephemeral |
+| `database` | SQLite path; default `chirli.sqlite`; `:memory:` is ephemeral |
 | `messageStorage` | Retained private conversation history and its diagnostic states; defaults to `sqliteMessageStorage` |
 | `sessionStore` | Optional backend for conversation state. See the [custom store example](SESSIONS.md#use-a-custom-session-store). |
 | `storageKey` | Optional 32-byte local encryption key; omission selects tagged plaintext |
@@ -58,7 +54,7 @@ Supply a signer and choose inputs. Register handlers before starting. `bot.mode`
 | `publicInbox` | Optional `thread` settings for public thread lookups. See [public input](PUBLIC.md). |
 | `blossomServers` | Ordered upload servers. Inherits the account list, then falls back to `DEFAULT_BLOSSOM_SERVERS`. Use `[]` to disable uploads |
 | `blossomDownloadOrigins` | Additional trusted HTTPS origins for uploaded blob URLs and incoming attachment downloads |
-| `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `psstpsst.sqlite.attachments` for an in-memory database |
+| `attachmentDirectory` | Root directory for verified downloads. Defaults to `<database>.attachments`, or `chirli.sqlite.attachments` for an in-memory database |
 | `mode` | `nip17` (default) or `nip4e`. Both use the identity public key. The mode selects the self-copy format and local storage namespace. |
 | `reconnect` | Retry settings or false; enabled by default |
 | `recovery` | Bounded history settings or false; enabled by default |

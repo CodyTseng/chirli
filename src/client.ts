@@ -102,6 +102,8 @@ import type { MessageState } from "./storage.js";
 import type { MessageStorage } from "./message-storage.js";
 import { IdentityDeclaration } from "./keys.js";
 
+const DEFAULT_DATABASE = "chirli.sqlite";
+
 export function rejectRemovedIntakeOptions(options: object): void {
   if (
     "inboundPolicy" in options ||
@@ -383,7 +385,7 @@ export class Client {
       throw new TypeError(
         "Internal storage accepts only a database path; use messageStorage for messages",
       );
-    const database = options.database ?? "psstpsst.sqlite";
+    const database = options.database ?? DEFAULT_DATABASE;
     if (
       options.attachmentDirectory !== undefined &&
       (typeof options.attachmentDirectory !== "string" ||
@@ -395,7 +397,7 @@ export class Client {
     this.attachments = new AttachmentCache(
       resolve(
         options.attachmentDirectory ??
-          `${database === ":memory:" ? "psstpsst.sqlite" : database}.attachments`,
+          `${database === ":memory:" ? DEFAULT_DATABASE : database}.attachments`,
         this.account.pubkey,
       ),
       this.attachmentOrigins,

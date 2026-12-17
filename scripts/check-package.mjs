@@ -146,6 +146,7 @@ try {
     join(consumer, "consumer.mjs"),
     `
 import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
 import {z} from 'zod';
 import { allowlist as inboundAllowlist, Bot, nsecSigner, bunkerSigner, generateSecretKey } from 'chirli';
 import * as chirli from 'chirli';
@@ -155,6 +156,12 @@ const wire = {
   query: async () => [], publish: async () => {},
   subscribe: () => ({ready: Promise.resolve(),close(){}}),close(){},
 };
+const defaultSigner = nsecSigner(generateSecretKey());
+const defaultBot = new Bot({signer: defaultSigner, transport: wire});
+await defaultBot.start();
+await defaultBot.close();
+await defaultSigner.close();
+assert.ok(statSync('chirli.sqlite').isFile());
 for (const mode of ['nip4e', 'nip17']) {
   const signer = nsecSigner(generateSecretKey());
   const relays = ['ws://unused.invalid'];
