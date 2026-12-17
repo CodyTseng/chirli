@@ -10,6 +10,8 @@ const { id, title } = Astro.props;
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <link rel="icon" type="image/svg+xml" href="/logo.svg"/>
+  {id !== "missing" && <link rel="alternate" type="text/markdown" href={'/' + id + '.md'}/>}
+  <link rel="help" type="text/plain" href="/llms.txt" title="Documentation index for AI agents"/>
   <title>{title} · Chirli Docs</title>
   <meta name="description" content={title+" | Documentation for Chirli, a Nostr bot framework for JavaScript and TypeScript."}/>
   <script is:inline>

@@ -65,40 +65,57 @@ md.renderer.rules.fence = (tokens, i) =>
   codebox(tokens[i].content.trimEnd(), tokens[i].info);
 md.renderer.rules.table_open = () => '<div class="scroll"><table>';
 md.renderer.rules.table_close = () => "</table></div>";
+export function resolveLink(file, url, markdown = false) {
+  const local = url.startsWith(blob);
+  if (!local && /^(?:[\w+.-]+:|\/)/.test(url)) return url;
+  const [path, anchor] = url.replace(blob, "").split("#");
+  const source = local
+    ? path
+    : path
+      ? posix.join(posix.dirname(file), path)
+      : file;
+  const id = byFile.get(source);
+  const suffix = anchor ? "#" + anchor : "";
+  if (id) return "/" + id + (markdown ? ".md" : "/") + suffix;
+  assert(
+    !source.startsWith("../") && existsSync(resolve(root, source)),
+    `${file}: missing ${url}`,
+  );
+  const base = markdown
+    ? "https://raw.githubusercontent.com/CodyTseng/chirli/main/"
+    : blob;
+  return base + source + suffix;
+}
+
 md.renderer.rules.link_open = (tokens, i, options, { file }, renderer) => {
   const token = tokens[i];
-  const url = token.attrGet("href");
-  if (url.startsWith(blob) || !/^\w+:/.test(url)) {
-    const local = url.startsWith(blob);
-    const [path, anchor] = url.replace(blob, "").split("#");
-    const source = local
-      ? path
-      : path
-        ? posix.join(posix.dirname(file), path)
-        : file;
-    const id = byFile.get(source);
-    if (id)
-      token.attrSet("href", "/" + id + "/" + (anchor ? "#" + anchor : ""));
-    else {
-      assert(
-        !source.startsWith("../") && existsSync(resolve(root, source)),
-        `${file}: missing ${url}`,
-      );
-      token.attrSet("href", blob + source + (anchor ? "#" + anchor : ""));
-    }
-  }
+  token.attrSet("href", resolveLink(file, token.attrGet("href")));
   return renderer.renderToken(tokens, i, options);
 };
 
-export function renderPage([id, , , file]) {
-  let source = read(file);
-  if (id === "meetup")
-    source = source
-      .slice(
-        source.indexOf("## A meetup bot"),
-        source.indexOf("## Tutorial"),
-      )
-      .replace(/^## /, "# ");
+export function pageSource([id, , , file]) {
+  if (id === "overview" || id === "meetup") {
+    const readme = read("README.md");
+    const meetup = readme.indexOf("## A meetup bot");
+    const tutorial = readme.indexOf("## Tutorial");
+    const guides = readme.indexOf("## More examples and guides");
+    assert(
+      meetup > 0 && tutorial > meetup && guides > tutorial,
+      "Missing README sections",
+    );
+    if (id === "overview")
+      return (
+        readme.slice(0, meetup).replace(/^# .*/, "# Chirli") +
+        readme.slice(tutorial, guides)
+      );
+    return readme.slice(meetup, tutorial).replace(/^## /, "# ");
+  }
+  return read(file);
+}
+
+export function renderPage(page) {
+  const [, , , file] = page;
+  const source = pageSource(page);
   const env = { file };
   const tokens = md.parse(source, env);
   const sections = [];

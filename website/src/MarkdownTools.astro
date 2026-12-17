@@ -1,0 +1,10 @@
+---
+const { id } = Astro.props;
+---
+<div class="markdown-tools">
+  <a href={'/' + id + '.md'} type="text/markdown">Markdown <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+  <button class="copy-page" type="button" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+    <span aria-live="polite">Copy as Markdown</span>
+  </button>
+</div>

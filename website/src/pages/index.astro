@@ -1,4 +1,5 @@
 ---
+import MarkdownTools from '../MarkdownTools.astro';
 import Layout from '../Layout.astro';
 import bird from '../bird.svg?raw';
 import { renderPage, pages } from '../content.js';
@@ -22,5 +23,13 @@ const chapters=renderPage(pages.find(p=>p[0]==='tutorial')).sections.filter(s=>/
       <h2>Step-by-step tutorial</h2>
       {chapters.map(({title,slug},i)=><a href={'/tutorial/#'+slug}><span>0{i+1}</span>{title.slice(3)}<svg class="icon"><use href="#i-arrow"/></svg></a>)}
     </section>
+    <footer class="page-tools">
+      <div class="ai-links">
+        <strong>For AI agents</strong>
+        <a href="/llms.txt">Docs index</a>
+        <a href="/llms-full.txt">Full text</a>
+      </div>
+      <MarkdownTools id="overview" />
+    </footer>
   </div>
 </Layout>

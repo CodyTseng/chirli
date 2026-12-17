@@ -376,6 +376,45 @@ footer a:hover {
 .course a svg {
   margin-left: auto;
 }
+.page-tools,
+.markdown-tools,
+.ai-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.page-tools {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.ai-links {
+  font-size: 14px;
+}
+.markdown-tools a,
+.copy-page {
+  display: inline-flex;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.6;
+  text-decoration: none;
+}
+.markdown-tools .icon {
+  width: 15px;
+  height: 15px;
+}
+.copy-page {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 5px 9px;
+  border-radius: 7px;
+}
+.markdown-tools a:hover,
+.copy-page:hover {
+  color: var(--accent);
+}
 .reader {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 196px;

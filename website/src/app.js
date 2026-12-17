@@ -32,6 +32,47 @@ for (const button of all(".copy")) {
     }, 1500);
   };
 }
+const copyPage = $(".copy-page");
+if (copyPage && navigator.clipboard) {
+  const label = copyPage.querySelector("span");
+  const initial = label.textContent;
+  let reset;
+  copyPage.hidden = false;
+  copyPage.onclick = async () => {
+    clearTimeout(reset);
+    copyPage.disabled = true;
+    const source = $(".markdown-tools a");
+    try {
+      const text = fetch(source.href).then(async (response) => {
+        if (!response.ok) throw new Error("Markdown unavailable");
+        const body = await response.text();
+        if (!body.startsWith("# ")) throw new Error("Invalid Markdown");
+        return body;
+      });
+      // Start the clipboard write during the click, even on slow connections.
+      if (window.ClipboardItem && navigator.clipboard.write) {
+        const data = text.then(
+          (body) => new Blob([body], { type: "text/plain" }),
+        );
+        await navigator.clipboard.write([
+          new ClipboardItem({ "text/plain": data }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(await text);
+      }
+      label.textContent = "Copied";
+    } catch {
+      label.textContent = "Open Markdown to copy";
+      source.focus();
+    } finally {
+      copyPage.disabled = false;
+      reset = setTimeout(() => {
+        label.textContent = initial;
+      }, 3000);
+    }
+  };
+}
+
 const links = all("aside a");
 if (links.length) {
   const headings = links.map((a) => document.getElementById(a.hash.slice(1)));
