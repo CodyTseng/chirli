@@ -479,6 +479,11 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
     assert.ok(dm);
     const dmLater = await bot.replyFile(dm, plain, options);
     assert.equal(dmLater.status, "relay-accepted");
+    const files = bot.listReplies(dm.id).entries;
+    assert.equal(files.length, 2);
+    assert.ok(
+      files.every(({ message }) => message.file?.name === options.name),
+    );
     assert.equal(uploads.length, 2);
     const wraps = await peerWire.query(relays, {
       kinds: [1059],
@@ -551,6 +556,7 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
       assert.ok(anchor);
       const delayed = await bot.replyFile(anchor, plain, options);
       assert.equal(delayed.status, "pending");
+      assert.equal(bot.getPublicReply(delayed.id)?.status, "pending");
       rejectPublic = false;
       const uploaded: number = uploads.length;
       await bot.flushOutbox();
@@ -559,6 +565,10 @@ test("replyFile routes by the authenticated anchor inside and outside handlers",
         uploaded,
         "retrying a public reply must not re-upload",
       );
+      const archived = bot.getPublicReply(delayed.id);
+      assert.equal(archived?.status, "relay-accepted");
+      assert.equal(archived?.parentId, target.id);
+      assert.ok(archived?.event.tags.some((tag) => tag[0] === "imeta"));
       const sent = delivery.filter(
         ({ event }) =>
           event.kind === 1111 &&

@@ -21,9 +21,14 @@ import type {
 } from "./bot-handlers.js";
 import type { BotCommandDefinition, DiscoverCommandsOptions } from "./nipcd.js";
 import type { Event, EventTemplate } from "nostr-tools";
-import type { Rumor } from "./protocol.js";
+import { hexKey, type Rumor } from "./protocol.js";
 import type { ThreadOptions } from "./public-thread.js";
-import type { Message, MessageListOptions } from "./store.js";
+import type {
+  Message,
+  MessageListOptions,
+  PageOptions,
+  PublicReplyListOptions,
+} from "./store.js";
 
 export type {
   CommandContext,
@@ -267,8 +272,25 @@ export class Bot<S = Record<string, unknown>> {
   getMessageState(id: string) {
     return this.#ready().getMessageState(id);
   }
+  listConversations(options?: PageOptions) {
+    return this.#ready().listConversations(options);
+  }
+  getConversation(peer: string) {
+    return this.#ready().getConversation(peer);
+  }
+  listPublicReplies(options?: PublicReplyListOptions) {
+    return this.#ready().listPublicReplies(options);
+  }
+  getPublicReply(id: string) {
+    return this.#ready().getPublicReply(id);
+  }
   listMessages(options?: MessageListOptions) {
     return this.#ready().listMessages(options);
+  }
+  listReplies(parentId: string, options: PageOptions = {}) {
+    if (!hexKey(parentId)) throw new TypeError("Invalid parent message ID");
+    const { limit, cursor } = options;
+    return this.#ready().listMessages({ limit, cursor }, parentId);
   }
   async getSession(peer: string): Promise<Partial<S> | undefined> {
     return structuredClone(

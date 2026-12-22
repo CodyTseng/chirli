@@ -10,7 +10,7 @@ npm run build
 npm run example:public
 ```
 
-Compare the encrypted `pong` in a DM with the public comments on a note and a reply. The example also reads the earlier posts in a thread.
+Compare the encrypted `pong` in a DM with the public comments on a note and a reply. The example reads earlier posts in a thread and queries the bot’s saved public replies by parent and root.
 
 For a bot you can run on Nostr, follow the [tutorial](../docs/TUTORIAL.md) or start from the [meetup bot](../README.md#a-meetup-bot) or [private shopping list](shopping.md).
 
@@ -33,7 +33,7 @@ Build once, then run any command below. Each demo checks its own replies or othe
 | Goal | Run | What to look for |
 | --- | --- | --- |
 | [Collect a name](session.ts) | `npm run example:session` | `/start` asks for a name. Subsequent replies use it and count visits. |
-| [Recall earlier messages](history.ts) | `npm run example:history` | `recap` reads two pages of local history and excludes the request and the bot’s replies. |
+| [Recall earlier messages](history.ts) | `npm run example:history` | Browse DM conversations, inspect a message and its replies, then use `recap` to read two pages of local history. |
 | [Connect an AI service](ai-handler.ts) | `npm run example:ai-handler` | Your app chooses what to send. The demo uses a mock and calls no model. |
 | [Keep state across restarts](storage.ts) | `npm run example:storage` | Reopen the same database with a [custom message store](_json-storage.ts) and recover a session. |
 

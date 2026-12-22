@@ -11,6 +11,7 @@ Use this page to look up a method or option. Follow the [first bot tutorial](TUT
 | Route input | [`bot.use`, `bot.command`, `bot.handle`](#routing-methods) · [Zod arguments](#zod-command-arguments) |
 | Respond | [Handler context](#handler-context) · [Files](#reply-with-a-private-or-public-file) · [Delayed actions](#replies-and-context-after-a-handler) |
 | Send without a trigger | [`send`](#sending-and-history) · [`sendFile`](#send-a-private-file) · [`publishEvent`](#publish-events-and-public-posts) |
+| Build a dashboard | [Conversations](#browse-private-conversations) · [Private messages and replies](#query-messages-and-replies) · [Public replies](#query-public-replies) |
 | Inspect state | [`dmHistory`](#local-history) · [Messages and sessions](#private-history-inspection-and-sessions) · [Errors](#processing-and-observations) |
 | Manage announcements | [Profile](#account-profile) · [Command definitions](#public-commands) · [Relay lists](RELAYS.md#account-announcements) |
 
@@ -390,13 +391,103 @@ History is synchronous local storage access: newest timestamp first, then ascend
 | --- | --- |
 | `getMessage(id)` | A stored private message, or undefined |
 | `getMessageState(id)` | Diagnostic status of a stored private message, or undefined |
-| `listMessages({state?,limit?,cursor?})` | `{entries,nextCursor?}`, ordered timestamp/ID ascending |
+| `listConversations(options?)` | A page of private conversations with counts and latest messages |
+| `getConversation(peer)` | The peer’s conversation summary or `undefined` |
+| `listMessages(options?)` | A page of stored DMs with processing states |
+| `listReplies(parentId, { limit?, cursor? }?)` | Direct replies in the parent’s conversation, oldest first |
 | `await getSession(peer)` | Read the saved session from the configured backend |
 | `await setSession(peer, value)` | Replace the saved snapshot in the configured backend |
 
 Message list limits are 1..100, default 30. These APIs describe retained private history, not the internal set of claimed IDs. A DM short-circuited by middleware may have a durable ID claim without a history record. Status values never trigger retries.
 
 Arbitrary external effects and session saves are not atomic; applications own idempotency.
+
+### Browse private conversations
+
+Call these methods after `await bot.start()` in the running bot process. Restrict access to private history on the server. A conversation groups stored DMs by peer account, independent of any application state kept by `getSession()`.
+
+```ts
+const recent = bot.listConversations({ limit: 20 });
+const selected = recent.entries[0];
+if (selected) {
+  const query = { conversation: selected.conversation, order: "newest" } as const;
+  const page = bot.listMessages(query);
+  if (page.nextCursor) {
+    const older = bot.listMessages({ ...query, cursor: page.nextCursor });
+  }
+}
+
+// Open a conversation by public key without loading a page of messages.
+const summary = bot.getConversation(peerPubkey);
+```
+
+- `listConversations({ limit, cursor })` returns `{ entries, nextCursor? }`. Both options are optional. The default limit is 30 and the maximum is 100. Conversations sort by latest message time, newest first, then by ascending peer key. Refresh the first page when a new message moves a conversation to the top.
+- `getConversation(peer)` returns the same `ConversationSummary` as one list entry. It contains the peer's hex public key in `conversation`, the total retained `messageCount` in both directions, and the full `lastMessage`. An unknown peer returns `undefined`.
+- Load the messages with `listMessages({ conversation: peer, order: "newest" })`. Keep conversation and message cursors separate.
+
+Run `npm run example:history` in a built checkout for an offline example.
+
+### Query messages and replies
+
+After `await bot.start()`, use these synchronous calls on the server behind an access-controlled dashboard. They read this account and mode's retained private messages. Public posts, reactions and public replies are outside this history.
+
+```ts
+const inbox = bot.listMessages({
+  direction: "incoming",
+  order: "newest",
+  since: Date.now() - 24 * 60 * 60 * 1000,
+  limit: 20,
+});
+
+// Load direct replies in both directions when the user expands a row.
+function loadReplies(parentId: string, cursor?: string) {
+  return bot.listReplies(parentId, { limit: 20, cursor });
+}
+```
+
+Both methods return `{ entries, nextCursor? }`. Each entry has `message` and `state`.
+
+`listReplies(parentId, options?)` accepts only `limit` and `cursor` in its options. It returns direct replies oldest first, breaking ties by ascending message ID. The stored parent determines the conversation.
+
+`listMessages(options?)` supports the following filters, ordering and pagination options.
+
+| Option | Meaning |
+| --- | --- |
+| `conversation` | Peer account public key in 64 lowercase hex characters |
+| `direction` | `"incoming"` or `"outgoing"` |
+| `state` | `"pending"`, `"processing"`, `"failed"` or `"done"` for handler processing. This does not track delivery or reads. |
+| `since`, `until` | Inclusive message timestamps in Unix **milliseconds** |
+| `order` | `"oldest"` (default) or `"newest"`. Ties use ascending message ID. |
+| `limit`, `cursor` | Maximum entries (1–100, default 30) and the previous page's `nextCursor` |
+
+**Pagination.** Keep the filters and order fixed across pages. Direction and reply queries examine up to 100 candidate messages per call to bound synchronous decryption. A short or empty page can still have a `nextCursor`. Continue until that field is absent.
+
+**Reply links.** Pass the original private message ID, such as `ctx.input.id`. An unknown parent returns an empty page. References from other conversations are excluded. Explicit `message.replyTo` references include text and file replies. When you omit `replyTo` on `ctx.reply()` or `bot.reply()`, the sending bot saves `message.localReplyTo` without adding a wire tag. Other clients, relay recovery alone and older unlinked records cannot reconstruct that local relationship. A plain `bot.send()` creates no relationship. Chirli never infers one from timing.
+
+## Query public replies
+
+Use `listPublicReplies()` and `getPublicReply(id)` for the bot's own public text and file replies from `reply()` and `replyFile()`, including delayed calls. These local reads require no relay request.
+
+```ts
+// Direct replies to one post or comment.
+const direct = bot.listPublicReplies({ parentId: event.id, limit: 20 });
+const first = direct.entries[0];
+if (first) {
+  const saved = bot.getPublicReply(first.id);
+}
+
+// All replies in a thread rooted at this event, including nested replies.
+const thread = bot.listPublicReplies({ rootId: event.id });
+const pending = bot.listPublicReplies({ status: "pending" });
+```
+
+The list returns `{ entries, nextCursor? }` newest first, then by ascending reply ID. Combine `parentId`, `parentAuthor` (the direct parent's hex public key), `rootId`, `status`, inclusive `since` and `until` in Unix milliseconds, `limit` (1–100, default 30) and `cursor`. `getPublicReply(id)` takes the **reply** ID and returns one record or `undefined`.
+
+Each record includes `id`, `text`, `timestamp` in milliseconds, `parentId`, `parentAuthor`, optional `rootId`, the signed `event` and `status`. For files, `text` is the URL and the event carries the file tags. Address and external roots have no `rootId`. Inspect their signed tags instead.
+
+- `pending` means the reply is in the retry queue. After relay acceptance is saved, the same record has status `relay-accepted`. This does not establish delivery or reading.
+- The archive excludes incoming public bodies, reactions, standalone posts and raw `publishEvent()` calls. It includes pending replies still in the old outbox on upgrade. Earlier replies already removed from that outbox cannot be reconstructed locally.
+- A file-backed `database` keeps the archive across restarts. See [storage and privacy](STORAGE.md#public-command-journal) and run `npm run example:public` for an offline example.
 
 ## Bot middleware
 

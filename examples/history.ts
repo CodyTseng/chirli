@@ -29,6 +29,20 @@ try {
   const stored = await demo.request("Remember apples");
   assert.equal(stored, "Stored: Remember apples");
   console.log(stored);
+  // A dashboard can inspect a retained DM and expand its direct replies.
+  const recent = demo.service.listConversations({ limit: 10 });
+  const detail = demo.service.getConversation(recent.entries[0].conversation);
+  assert.equal(detail?.messageCount, 2);
+  const inbox = demo.service.listMessages({
+    conversation: detail.conversation,
+    direction: "incoming",
+    order: "newest",
+  });
+  assert.equal(inbox.entries.length, 1);
+  const request = inbox.entries[0].message;
+  const replies = demo.service.listReplies(request.id);
+  assert.equal(replies.entries[0].message.text, stored);
+  assert.equal(replies.entries[0].message.localReplyTo, request.id);
   const recap = await demo.request("recap");
   assert.equal(recap, "Local context: Remember apples");
   console.log(recap);

@@ -57,9 +57,23 @@ export class PublicInbox {
       throw new Error("Unsupported public input journal; use a fresh database");
     }
     this.state = existing ?? { version: 2, outbox: [] };
+    for (const { event } of this.state.outbox) {
+      if (event.kind === 1111) store.indexPendingReply(event, identity.pubkey);
+    }
   }
-  private save() {
-    this.store.saveMetadata("public-inputs", this.state);
+  private save(event: Event) {
+    if (event.kind === 1111) {
+      const pending = this.state.outbox.some(
+        (item) => item.event.id === event.id,
+      );
+      this.store.savePublicJournal(
+        this.state,
+        event,
+        pending ? "pending" : "relay-accepted",
+      );
+    } else {
+      this.store.saveMetadata("public-inputs", this.state);
+    }
   }
   private conversation(event: Event) {
     const structure = threadStructure(event);
@@ -180,7 +194,7 @@ export class PublicInbox {
       ...(recipientRelays?.length ? { recipientRelays } : {}),
     });
     try {
-      this.save();
+      this.save(event);
     } catch (error) {
       this.state.outbox.pop();
       throw error;
@@ -228,7 +242,7 @@ export class PublicInbox {
         }
         this.state.outbox.shift();
         try {
-          this.save();
+          this.save(item.event);
         } catch (error) {
           this.state.outbox.unshift(item);
           throw error;

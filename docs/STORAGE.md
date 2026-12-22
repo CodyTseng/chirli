@@ -29,13 +29,14 @@ try {
 
 Bot closes its default message backend. Close an injected backend after closing the Bot. Use fresh database paths for this pre-release storage format, including for any separate history database. Earlier files are unsupported; no migration is provided. Leave them in place if you want to keep them. Preserve the new databases and any storage key across restarts.
 
-## Three-method interface
+## Message storage interface
 
 ```ts
 interface MessageStorage {
   insert(account: string, message: MessageStorageEntry): boolean;
   query(account: string, options?: MessageStorageQuery): MessageStorageEntry[];
   updateState(account: string, id: string, state: MessageState): void;
+  queryConversations?(account: string, options: ConversationStorageQuery): ConversationStorageEntry[];
 }
 ```
 
@@ -48,7 +49,11 @@ Each entry contains `id`, `conversation`, millisecond `timestamp`, opaque `paylo
 - Implement filtering, ordering, cursors and limits in the database. Queries by exact ID, conversation or diagnostic state should use indexes.
 - All methods are synchronous and durable on return. Promise-returning methods are unsupported.
 
-History, `getMessage`, `listMessages` and `getMessageState` use this backend. A claimed ID need not have a history entry. An eligible incoming DM, including one recovered from a relay, is saved only when middleware reaches routing. Pre-activation DMs are ignored and short-circuited DMs retain only their ID claim. No inbound claim, outbox, keyring or metadata interface is required from custom implementations.
+The optional `queryConversations` groups rows by peer within one account. Apply an optional exact `conversation` filter. Return the newest row (lowest ID on ties) with `messageCount` for each group. Order by latest timestamp descending, then peer key ascending. Apply the exclusive `{ timestamp, conversation }` cursor and `limit` **after** grouping. SQLite performs this in SQL. Without this method, the SDK computes summaries by reading the matching history in batches of 100 on each call. For large custom stores, implement the grouped query to avoid scanning history on the Node thread.
+
+History, `getMessage`, `listMessages`, `listReplies` and `getMessageState` use this backend. A claimed ID need not have a history entry. An eligible incoming DM, including one recovered from a relay, is saved only when middleware reaches routing. Pre-activation DMs are ignored and short-circuited DMs retain only their ID claim. No inbound claim, outbox, keyring or metadata interface is required from custom implementations.
+
+The SDK checks direction and reply links inside decoded payloads. A local reply link stays in the same payload as the message and uses the same encryption settings. Custom backends need no additional fields. See [pagination for filtered queries](API.md#query-messages-and-replies).
 
 ## Failures and restart
 
@@ -60,12 +65,14 @@ An error in a handler or state write does not reopen the ID claim. Keep the inte
 
 ## SQLite and encryption
 
-`sqliteMessageStorage(path)` provides WAL, synchronous FULL, 0600 permissions for new files, atomic unique insertion and indexed native queries. It exposes only the three message operations and `close`.
+`sqliteMessageStorage(path)` provides WAL, synchronous FULL, 0600 permissions for new files, atomic unique insertion and indexed native queries. It implements the three required message operations, grouped conversation queries and `close`.
 
 `storageKey` encrypts payloads with AES-GCM before storage. Without it, payloads use tagged plaintext. Routing metadata and states remain visible. Preserve the original key; missing/wrong keys fail rather than resetting data.
 
 The `JsonMessageStorage` demo shows these operations for small files using an in-memory scan. Run `npm run example:storage` from the GitHub checkout to verify custom message history and internal session recovery after restart. [JsonMessageStorage example](https://github.com/CodyTseng/chirli/blob/main/examples/_json-storage.ts)
 
 ## Public command journal
+
+Internal SQLite stores [outgoing public replies](API.md#query-public-replies) separately by account, mode and signed event ID. The reply record and the corresponding public outbox change commit together. An acknowledgment updates the record and removes the queued copy. The signed payload uses the configured storage codec. Reply IDs, parent and root event IDs, parent authors, times and statuses remain visible for indexing. Records remain in the database after acceptance. Plan disk usage and protect backups accordingly.
 
 Public inputs retain canonical ID claims, not a history, incoming body or queued callback payload. Signed outgoing public replies and reactions share a durable public outbox with exact-ID retries. Neither uses the replaceable DM MessageStorage. Default public sessions use a separate namespace. Custom SessionStore implementations must preserve public/private and account key separation. The selected storage codec applies to public outbox and session values. See [public claims and outgoing retries](PUBLIC.md#claims-and-outgoing-retries).

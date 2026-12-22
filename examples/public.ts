@@ -89,6 +89,12 @@ try {
   });
   await bot.idle();
   assert.equal(publicReplies.at(-1), "pong");
+  const direct = bot.listPublicReplies({ parentId: comment.id });
+  assert.equal(direct.entries.length, 1);
+  const saved = bot.getPublicReply(direct.entries[0].id);
+  assert.equal(saved?.text, "pong");
+  assert.equal(saved.status, "relay-accepted");
+  assert.equal(bot.listPublicReplies({ rootId: root.id }).entries.length, 2);
   console.log("kind 1111 /ping -> public kind 1111 pong");
   const request = await userSigner.signEvent({
     kind: 1111,

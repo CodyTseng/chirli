@@ -14,6 +14,16 @@ import type {
   StorageRecord,
 } from "./storage.js";
 
+export interface StoredPublicReply {
+  id: string;
+  parentId: string;
+  parentAuthor: string;
+  rootId?: string | null;
+  timestamp: number;
+  status: OutboxState;
+  payload: StoragePayload;
+}
+
 /** Indexed relational storage. Query planning stays in the database. */
 export class SQLiteStorage implements StorageAdapter {
   private db: DatabaseSync;
@@ -31,6 +41,14 @@ export class SQLiteStorage implements StorageAdapter {
       CREATE TABLE IF NOT EXISTS input_claims(account TEXT,id TEXT,PRIMARY KEY(account,id)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS outbox(account TEXT,id TEXT,payload TEXT,state TEXT,PRIMARY KEY(account,id));
       CREATE INDEX IF NOT EXISTS outbox_state ON outbox(account,state,id);
+      CREATE TABLE IF NOT EXISTS public_replies(
+        account TEXT NOT NULL, id TEXT NOT NULL, parentId TEXT NOT NULL, parentAuthor TEXT NOT NULL,
+        rootId TEXT, timestamp INTEGER NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY(account,id));
+      CREATE INDEX IF NOT EXISTS public_recent ON public_replies(account,timestamp DESC,id);
+      CREATE INDEX IF NOT EXISTS public_parent ON public_replies(account,parentId,timestamp DESC,id);
+      CREATE INDEX IF NOT EXISTS public_author ON public_replies(account,parentAuthor,timestamp DESC,id);
+      CREATE INDEX IF NOT EXISTS public_root ON public_replies(account,rootId,timestamp DESC,id);
       CREATE TABLE IF NOT EXISTS evidence(account TEXT,peer TEXT,key TEXT,time INTEGER,id TEXT,PRIMARY KEY(account,peer));
       CREATE TABLE IF NOT EXISTS sessions(account TEXT,peer TEXT,payload TEXT,PRIMARY KEY(account,peer));
       CREATE TABLE IF NOT EXISTS relay_checkpoints(account TEXT,relay TEXT,through INTEGER,PRIMARY KEY(account,relay));
@@ -189,6 +207,73 @@ export class SQLiteStorage implements StorageAdapter {
     this.db
       .prepare("UPDATE outbox SET state=? WHERE account=? AND id=?")
       .run(state, account, id);
+  }
+
+  hasPublicReply(account: string, id: string) {
+    return !!this.db
+      .prepare("SELECT 1 FROM public_replies WHERE account=? AND id=?")
+      .get(account, id);
+  }
+
+  savePublicReply(account: string, row: StoredPublicReply) {
+    this.db
+      .prepare(`INSERT INTO public_replies(account,id,parentId,parentAuthor,rootId,timestamp,status,payload)
+      VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account,id) DO UPDATE SET status=excluded.status`)
+      .run(
+        account,
+        row.id,
+        row.parentId,
+        row.parentAuthor,
+        row.rootId ?? null,
+        row.timestamp,
+        row.status,
+        row.payload,
+      );
+  }
+
+  queryPublicReplies(
+    account: string,
+    query: {
+      id?: string;
+      parentId?: string;
+      parentAuthor?: string;
+      rootId?: string;
+      status?: OutboxState;
+      since: number;
+      until: number;
+      cursor: { time: number; id: string };
+      limit: number;
+    },
+  ): StoredPublicReply[] {
+    const where = [
+      "account=?",
+      "timestamp BETWEEN ? AND ?",
+      "(timestamp < ? OR id > ?)",
+    ];
+    const params: (string | number)[] = [
+      account,
+      query.since,
+      Math.min(query.until, query.cursor.time),
+      query.cursor.time,
+      query.cursor.id,
+    ];
+    for (const key of [
+      "id",
+      "parentId",
+      "parentAuthor",
+      "rootId",
+      "status",
+    ] as const) {
+      const value = query[key];
+      if (value !== undefined) {
+        where.push(key + "=?");
+        params.push(value);
+      }
+    }
+    return this.db
+      .prepare(`SELECT id,parentId,parentAuthor,rootId,timestamp,status,payload FROM public_replies
+      WHERE ${where.join(" AND ")} ORDER BY timestamp DESC,id ASC LIMIT ?`)
+      .all(...params, query.limit) as unknown as StoredPublicReply[];
   }
 
   getEvidence(a: string, p: string) {

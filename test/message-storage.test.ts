@@ -147,6 +147,47 @@ for (const Backend of [SQLMessages, JsonMessageStorage]) {
           .entries.map((row) => row.message.id),
         [message(3).id, message(4).id],
       );
+
+      const conversation = "a".repeat(64);
+      for (let i = 5; i <= 10; i++)
+        store.insert(
+          {
+            ...message(i, Math.floor(i / 2)),
+            conversation,
+            direction: i === 8 ? "outgoing" : "incoming",
+          },
+          i === 7 ? "failed" : "done",
+        );
+      const options = {
+        conversation,
+        direction: "incoming",
+        state: "done",
+        since: 3,
+        until: 4,
+        order: "newest",
+        limit: 1,
+      } as const;
+      const newest = store.listMessages(options);
+      assert.deepEqual(
+        newest.entries.map((row) => row.message.id),
+        [message(9).id],
+      );
+      assert.ok(newest.nextCursor);
+      const older = store.listMessages({
+        ...options,
+        cursor: newest.nextCursor,
+      });
+      assert.deepEqual(
+        older.entries.map((row) => row.message.id),
+        [message(6).id],
+      );
+      assert.equal(older.nextCursor, undefined);
+      assert.deepEqual(
+        store
+          .listMessages({ conversation, since: 3, until: 3, order: "newest" })
+          .entries.map((row) => row.message.id),
+        [message(6).id, message(7).id],
+      );
     } finally {
       store.close();
       other.close();
@@ -155,6 +196,52 @@ for (const Backend of [SQLMessages, JsonMessageStorage]) {
     }
   });
 }
+
+test("sparse reply pages resume after skipped rows at the same timestamp", () => {
+  const store = new Store(":memory:", api.generateSecretKey(), "account");
+  const conversation = "b".repeat(64);
+  try {
+    for (let i = 1; i <= 102; i++) {
+      store.insert({
+        ...message(i, 42),
+        conversation,
+        ...(i > 100
+          ? ({
+              direction: "outgoing",
+              localReplyTo: message(1).id,
+            } as const)
+          : {}),
+      });
+    }
+    const options = { limit: 1 };
+    const first = store.listMessages(options, message(1).id);
+    assert.deepEqual(first.entries, []);
+    assert.ok(first.nextCursor);
+    const next = store.listMessages(
+      { ...options, cursor: first.nextCursor },
+      message(1).id,
+    );
+    assert.equal(next.entries[0].message.id, message(101).id);
+    assert.ok(next.nextCursor);
+    const last = store.listMessages(
+      { ...options, cursor: next.nextCursor },
+      message(1).id,
+    );
+    assert.equal(last.entries[0].message.id, message(102).id);
+    assert.equal(last.nextCursor, undefined);
+    for (const invalid of [
+      { conversation: "bad" },
+      { since: -1 },
+      { until: 1.5 },
+      { since: 3, until: 2 },
+      { order: "wrong" },
+      { direction: "both" },
+    ])
+      assert.throws(() => store.listMessages(invalid as never), TypeError);
+  } finally {
+    store.close();
+  }
+});
 
 test("committed handoffs survive failed insertion and restart without exposing partial core transactions", async () => {
   const directory = await mkdtemp(join(tmpdir(), "chirli-message-handoff-"));
@@ -427,3 +514,62 @@ test("sqliteMessageStorage uses native indexes and bounded queries for history, 
     storage.close();
   }
 });
+
+for (const native of [true, false]) {
+  test(`conversation counts, ties, account isolation and pagination (native grouping: ${native})`, () => {
+    const db = api.sqliteMessageStorage(":memory:");
+    const backend: MessageStorage = native
+      ? db
+      : { insert: db.insert, query: db.query, updateState: db.updateState };
+    const store = new Store(
+      ":memory:",
+      api.generateSecretKey(),
+      "first",
+      backend,
+    );
+    const other = new Store(":memory:", undefined, "second", backend);
+    try {
+      const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(64));
+      for (let i = 1; i <= 102; i++)
+        store.insert({ ...message(i, 10), conversation: b });
+      store.insert({ ...message(103, 10), conversation: a });
+      store.insert({ ...message(104, 5), conversation: c });
+      store.insert({ ...message(105, 2), conversation: a });
+      other.insert({ ...message(106, 100), conversation: a });
+      const first = store.listConversations({ limit: 1 });
+      assert.ok(first.nextCursor);
+      const rest = store.listConversations({ cursor: first.nextCursor });
+      assert.equal(rest.nextCursor, undefined);
+      assert.deepEqual(
+        [...first.entries, ...rest.entries].map((r) => [
+          r.conversation,
+          r.messageCount,
+          r.lastMessage.id,
+        ]),
+        [
+          [a, 2, message(103).id],
+          [b, 102, message(1).id],
+          [c, 1, message(104).id],
+        ],
+      );
+      assert.equal(other.listConversations().entries[0].messageCount, 1);
+      const summary = store.getConversation(b);
+      assert.deepEqual(summary, rest.entries[0]);
+      const query = { conversation: b, order: "newest" } as const;
+      const page = store.listMessages({ ...query, limit: 100 });
+      assert.ok(page.nextCursor);
+      const end = store.listMessages({ ...query, cursor: page.nextCursor });
+      assert.deepEqual(
+        end.entries.map((r) => r.message.id),
+        [message(101).id, message(102).id],
+      );
+      assert.equal(end.nextCursor, undefined);
+      assert.throws(() => store.listConversations({ cursor: "!" }), TypeError);
+      assert.throws(() => store.listConversations({ limit: 0 }), TypeError);
+    } finally {
+      store.close();
+      other.close();
+      db.close();
+    }
+  });
+}

@@ -3,6 +3,7 @@ import { closeSync, openSync } from "node:fs";
 import type { MessageState } from "./storage.js";
 import type {
   MessageStorage,
+  ConversationStorageEntry,
   MessageStorageEntry,
   MessageStorageQuery,
 } from "./message-storage.js";
@@ -112,6 +113,36 @@ export function sqliteMessageStorage(
       return db
         .prepare(sql)
         .all(...parameters) as unknown as MessageStorageEntry[];
+    },
+
+    queryConversations(account, { conversation, cursor, limit }) {
+      if (!Number.isSafeInteger(limit) || limit < 0)
+        throw new TypeError("Invalid conversation query limit");
+      // Group only indexed metadata. Fetch one payload per peer after paging.
+      return db
+        .prepare(`WITH page AS (
+        SELECT conversation, MAX(timestamp) AS latest, COUNT(*) AS messageCount
+        FROM message_records WHERE account=? ${conversation === undefined ? "" : "AND conversation=?"}
+        GROUP BY conversation
+        HAVING latest < ? OR (latest = ? AND conversation > ?)
+        ORDER BY latest DESC, conversation ASC LIMIT ?
+      )
+      SELECT m.*, page.messageCount FROM page JOIN message_records m
+        ON m.account=? AND m.id=(
+          SELECT id FROM message_records WHERE account=? AND conversation=page.conversation
+          ORDER BY timestamp DESC, id ASC LIMIT 1
+        )
+      ORDER BY page.latest DESC, page.conversation ASC`)
+        .all(
+          account,
+          ...(conversation === undefined ? [] : [conversation]),
+          cursor.timestamp,
+          cursor.timestamp,
+          cursor.conversation,
+          limit,
+          account,
+          account,
+        ) as unknown as ConversationStorageEntry[];
     },
 
     close() {

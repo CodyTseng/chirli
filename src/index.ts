@@ -41,6 +41,12 @@ export {
 export type {
   Message,
   HistoryPage,
+  ConversationSummary,
+  ConversationList,
+  PageOptions,
+  PublicReply,
+  PublicReplyList,
+  PublicReplyListOptions,
   MessageRecord,
   MessageList,
   MessageListOptions,
@@ -100,6 +106,8 @@ export type {
   MessageStorage,
   MessageStorageEntry,
   MessageStorageQuery,
+  ConversationStorageEntry,
+  ConversationStorageQuery,
 } from "./message-storage.js";
 export {
   DEFAULT_DM_RELAYS,

@@ -35,7 +35,12 @@ import {
 import { identityFromSigner } from "./signers.js";
 import type { Signer } from "./signer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Store, type Message } from "./store.js";
+import {
+  Store,
+  type Message,
+  type PageOptions,
+  type PublicReplyListOptions,
+} from "./store.js";
 import {
   localReadBoundary,
   WebSocketTransport,
@@ -970,11 +975,41 @@ export class Client {
     return this.coreStore.messageState(id);
   }
 
-  listMessages(options?: import("./store.js").MessageListOptions) {
+  listMessages(
+    options?: import("./store.js").MessageListOptions,
+    parentId?: string,
+  ) {
     this.assertOpen();
-    const page = this.coreStore.listMessages(options);
+    const page = this.coreStore.listMessages(options, parentId);
     for (const entry of page.entries) this.withAttachment(entry.message);
     return page;
+  }
+
+  listConversations(options?: PageOptions) {
+    this.assertOpen();
+    const page = this.coreStore.listConversations(options);
+    for (const entry of page.entries) this.withAttachment(entry.lastMessage);
+    return page;
+  }
+
+  getConversation(peer: string) {
+    this.assertOpen();
+    const summary = this.coreStore.getConversation(peer);
+    if (summary) this.withAttachment(summary.lastMessage);
+    return summary;
+  }
+
+  listPublicReplies(options?: PublicReplyListOptions) {
+    this.assertOpen();
+    return this.coreStore.listPublicReplies(this.pubkey, options);
+  }
+
+  getPublicReply(id: string) {
+    this.assertOpen();
+    if (!hexKey(id)) throw new TypeError("Invalid public reply ID");
+    return this.coreStore
+      .listPublicReplies(this.pubkey, { limit: 1 }, id)
+      .entries.at(0);
   }
 
   // Closing rejects new work, but a draining handler must still commit its session.
@@ -1689,6 +1724,7 @@ export class Client {
       direction: "outgoing",
       rumor: r,
       ...(replyTo === undefined ? {} : { replyTo }),
+      ...(input && replyTo === undefined ? { localReplyTo: input.id } : {}),
     };
     return this.publishPrivate(peer, r, message, input);
   }

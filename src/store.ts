@@ -1,18 +1,24 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import type { Event } from "nostr-tools";
 import type { FileAttachment } from "./attachments.js";
-import { replyTarget, type Rumor } from "./protocol.js";
+import { hexKey, replyTarget, type Rumor } from "./protocol.js";
 import type {
   StorageAdapter,
+  OutboxState,
   StoragePayload,
   MessageState,
   MessageQuery,
   StoredMessage,
 } from "./storage.js";
 import { StorageEncryptionError } from "./errors.js";
-import type { MessageStorage } from "./message-storage.js";
+import type {
+  MessageStorage,
+  ConversationStorageQuery,
+  ConversationStorageEntry,
+} from "./message-storage.js";
 import { sqliteMessageStorage } from "./message-storage-sqlite.js";
-import { SQLiteStorage } from "./storage-sqlite.js";
+import { publicEvent } from "./public-thread.js";
+import { SQLiteStorage, type StoredPublicReply } from "./storage-sqlite.js";
 
 export interface Message {
   id: string;
@@ -29,6 +35,8 @@ export interface Message {
   relay?: string;
   /** ID of the private parent referenced in the encrypted message. */
   replyTo?: string;
+  /** Local parent of a text reply sent without an explicit wire reference. */
+  localReplyTo?: string;
 }
 
 export interface HistoryPage {
@@ -38,10 +46,56 @@ export interface HistoryPage {
   complete: false;
 }
 
-export interface MessageListOptions {
-  state?: MessageState;
+export interface PageOptions {
   limit?: number;
   cursor?: string;
+}
+
+export interface PublicReplyListOptions extends PageOptions {
+  parentId?: string;
+  parentAuthor?: string;
+  rootId?: string;
+  status?: OutboxState;
+  since?: number;
+  until?: number;
+}
+
+export interface PublicReply {
+  id: string;
+  parentId: string;
+  parentAuthor: string;
+  rootId?: string;
+  timestamp: number;
+  text: string;
+  event: Event;
+  status: OutboxState;
+}
+
+export interface PublicReplyList {
+  entries: PublicReply[];
+  nextCursor?: string;
+}
+
+export interface ConversationSummary {
+  conversation: string;
+  messageCount: number;
+  lastMessage: Message;
+}
+
+export interface ConversationList {
+  entries: ConversationSummary[];
+  nextCursor?: string;
+}
+
+export interface MessageListOptions extends PageOptions {
+  conversation?: string;
+  direction?: Message["direction"];
+  /** Inclusive Unix milliseconds. */
+  since?: number;
+  /** Inclusive Unix milliseconds. */
+  until?: number;
+  order?: "oldest" | "newest";
+  state?: MessageState;
 }
 
 export interface MessageRecord {
@@ -51,7 +105,48 @@ export interface MessageRecord {
 
 export interface MessageList {
   entries: MessageRecord[];
+  /** Continue even after an empty page when filtering encrypted payloads. */
   nextCursor?: string;
+}
+
+function pageLimit(limit: number = 30) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new TypeError("Page limit must be in 1..100");
+  return limit;
+}
+
+function encodeCursor(time: number, id: string) {
+  return Buffer.from(JSON.stringify([time, id])).toString("base64url");
+}
+
+function decodeCursor(
+  cursor: string | undefined,
+  start: number,
+  label: string,
+) {
+  if (cursor === undefined) return { time: start, id: "" };
+  if (
+    typeof cursor === "string" &&
+    cursor.length <= 256 &&
+    /^[A-Za-z0-9_-]+$/.test(cursor)
+  ) {
+    try {
+      const value: unknown = JSON.parse(
+        Buffer.from(cursor, "base64url").toString(),
+      );
+      if (
+        Array.isArray(value) &&
+        value.length === 2 &&
+        Number.isSafeInteger(value[0]) &&
+        value[0] >= 0 &&
+        hexKey(value[1])
+      )
+        return { time: value[0] as number, id: value[1] };
+    } catch {
+      // Report malformed JSON like any other invalid cursor.
+    }
+  }
+  throw new TypeError(`Invalid ${label} cursor`);
 }
 
 export class Store {
@@ -246,67 +341,185 @@ export class Store {
     return row ? this.decodeMessage(row.payload) : undefined;
   }
 
-  listMessages(options: MessageListOptions = {}): MessageList {
-    const limit = options.limit ?? 30;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-      throw new TypeError("Message list limit must be in 1..100");
+  private conversationRows(
+    query: ConversationStorageQuery,
+  ): ConversationStorageEntry[] {
+    this.recoverMessages();
+    if (this.messageStorage?.queryConversations) {
+      const rows = this.messageStorage.queryConversations(this.account, query);
+      this.assertSynchronous(rows, "queryConversations");
+      return rows;
     }
+    // Older custom stores support only message queries. Read in bounded batches,
+    // retaining one opaque row per peer, without decrypting the whole archive.
+    const peers = new Map<string, ConversationStorageEntry>();
+    let cursor: MessageQuery["cursor"];
+    for (;;) {
+      const rows = this.queryMessages({
+        peer: query.conversation,
+        order: { time: "desc", id: "asc" },
+        cursor,
+        limit: 100,
+      });
+      for (const row of rows) {
+        const prior = peers.get(row.peer);
+        if (prior) prior.messageCount++;
+        else
+          peers.set(row.peer, {
+            conversation: row.peer,
+            timestamp: row.time,
+            id: row.id,
+            payload: row.payload,
+            state: row.state,
+            messageCount: 1,
+          });
+      }
+      if (rows.length < 100) break;
+      const last = rows[rows.length - 1];
+      cursor = { time: last.time, id: last.id };
+    }
+    return [...peers.values()]
+      .filter(
+        (row) =>
+          row.timestamp < query.cursor.timestamp ||
+          (row.timestamp === query.cursor.timestamp &&
+            row.conversation > query.cursor.conversation),
+      )
+      .sort(
+        (a, b) =>
+          b.timestamp - a.timestamp ||
+          a.conversation.localeCompare(b.conversation),
+      )
+      .slice(0, query.limit);
+  }
+
+  private summary(row: ConversationStorageEntry): ConversationSummary {
+    const lastMessage = this.decodeMessage(row.payload as StoragePayload);
+    if (
+      lastMessage.conversation !== row.conversation ||
+      lastMessage.id !== row.id ||
+      lastMessage.timestamp !== row.timestamp
+    )
+      throw new Error("Invalid stored conversation summary");
+    return {
+      conversation: row.conversation,
+      messageCount: row.messageCount,
+      lastMessage,
+    };
+  }
+
+  listConversations(options: PageOptions = {}): ConversationList {
+    const limit = pageLimit(options.limit);
+    const { time, id } = decodeCursor(
+      options.cursor,
+      Number.MAX_SAFE_INTEGER,
+      "conversation list",
+    );
+    const rows = this.conversationRows({
+      cursor: { timestamp: time, conversation: id },
+      limit: limit + 1,
+    });
+    const entries = rows.slice(0, limit).map((row) => this.summary(row));
+    const last = entries.at(-1);
+    return {
+      entries,
+      ...(last && rows.length > limit
+        ? {
+            nextCursor: encodeCursor(
+              last.lastMessage.timestamp,
+              last.conversation,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  getConversation(conversation: string): ConversationSummary | undefined {
+    if (!hexKey(conversation))
+      throw new TypeError("Invalid message conversation");
+    const [row] = this.conversationRows({
+      conversation,
+      cursor: { timestamp: Number.MAX_SAFE_INTEGER, conversation: "" },
+      limit: 1,
+    });
+    return row ? this.summary(row) : undefined;
+  }
+
+  listMessages(
+    options: MessageListOptions = {},
+    parentId?: string,
+  ): MessageList {
+    const limit = pageLimit(options.limit ?? 30);
     if (
       options.state !== undefined &&
       !["pending", "processing", "failed", "done"].includes(options.state)
     ) {
       throw new TypeError("Invalid message state");
     }
-    let cursor: [number, string] = [0, ""];
-    if (options.cursor !== undefined) {
-      try {
-        if (
-          typeof options.cursor !== "string" ||
-          options.cursor.length > 256 ||
-          !/^[A-Za-z0-9_-]+$/.test(options.cursor)
-        ) {
-          throw new Error();
-        }
-        const value = JSON.parse(
-          Buffer.from(options.cursor, "base64url").toString(),
-        );
-        if (
-          !Array.isArray(value) ||
-          value.length !== 2 ||
-          !Number.isSafeInteger(value[0]) ||
-          value[0] < 0 ||
-          typeof value[1] !== "string" ||
-          !/^[0-9a-f]{64}$/.test(value[1])
-        ) {
-          throw new Error();
-        }
-        cursor = value as [number, string];
-      } catch {
-        throw new TypeError("Invalid message list cursor");
-      }
-    }
+    let { conversation } = options;
+    const {
+      direction,
+      order = "oldest",
+      since = 0,
+      until = Number.MAX_SAFE_INTEGER,
+    } = options;
+    if (conversation !== undefined && !hexKey(conversation))
+      throw new TypeError("Invalid message conversation");
+    if (
+      direction !== undefined &&
+      direction !== "incoming" &&
+      direction !== "outgoing"
+    )
+      throw new TypeError("Invalid message direction");
+    if (order !== "oldest" && order !== "newest")
+      throw new TypeError("Invalid message order");
+    if (
+      !Number.isSafeInteger(since) ||
+      !Number.isSafeInteger(until) ||
+      since < 0 ||
+      since > until
+    )
+      throw new TypeError("Invalid message time range");
+    const newest = order === "newest";
+    const start = newest ? until : since;
+    let cursor = decodeCursor(options.cursor, start, "message list");
+    if (newest ? cursor.time > until : cursor.time < since)
+      cursor = { time: start, id: "" };
     this.recoverMessages();
+    if (parentId !== undefined) {
+      // A peer may reference an ID from another conversation.
+      const parent = this.getMessage(parentId, conversation);
+      if (!parent) return { entries: [] };
+      conversation = parent.conversation;
+    }
+
+    // Direction and reply links live inside the encrypted payload. Bound the
+    // synchronous scan and resume after the last examined row on sparse pages.
+    const scanLimit = direction || parentId ? 100 : limit;
     const rows = this.queryMessages({
+      peer: conversation,
       states: options.state ? [options.state] : undefined,
-      order: { time: "asc", id: "asc" },
-      cursor: { time: cursor[0], id: cursor[1] },
-      limit: limit + 1,
+      order: { time: newest ? "desc" : "asc", id: "asc" },
+      cursor,
+      limit: scanLimit + 1,
     });
-    const entries = rows.slice(0, limit).map((row) => ({
-        message: this.decodeMessage(row.payload),
-        state: row.state,
-      })),
-      last = rows[Math.min(rows.length, limit) - 1];
-    return {
-      entries,
-      ...(rows.length > limit && last
-        ? {
-            nextCursor: Buffer.from(
-              JSON.stringify([last.time, last.id]),
-            ).toString("base64url"),
-          }
-        : {}),
-    };
+    const entries: MessageRecord[] = [];
+    for (const [index, row] of rows.entries()) {
+      if (row.time < since || row.time > until) break;
+      if (index === scanLimit || entries.length === limit) {
+        const last = rows[index - 1];
+        return {
+          entries,
+          nextCursor: encodeCursor(last.time, last.id),
+        };
+      }
+      const message = this.decodeMessage(row.payload);
+      if (direction && message.direction !== direction) continue;
+      if (parentId && (message.replyTo ?? message.localReplyTo) !== parentId)
+        continue;
+      entries.push({ message, state: row.state });
+    }
+    return { entries };
   }
 
   history(
@@ -321,39 +534,16 @@ export class Store {
       throw new TypeError("History limit must be a positive safe integer");
     }
     const limit = Math.min(100, requestedLimit);
-    let cursor: [number, string] = [Number.MAX_SAFE_INTEGER, ""];
-    if (options.cursor !== undefined) {
-      try {
-        if (
-          typeof options.cursor !== "string" ||
-          options.cursor.length > 256 ||
-          !/^[A-Za-z0-9_-]+$/.test(options.cursor)
-        ) {
-          throw new Error();
-        }
-        const decoded: unknown = JSON.parse(
-          Buffer.from(options.cursor, "base64url").toString(),
-        );
-        if (
-          !Array.isArray(decoded) ||
-          decoded.length !== 2 ||
-          !Number.isSafeInteger(decoded[0]) ||
-          decoded[0] < 0 ||
-          typeof decoded[1] !== "string" ||
-          !/^[0-9a-f]{64}$/.test(decoded[1])
-        ) {
-          throw new Error();
-        }
-        cursor = decoded as [number, string];
-      } catch {
-        throw new TypeError("Invalid history cursor");
-      }
-    }
+    const cursor = decodeCursor(
+      options.cursor,
+      Number.MAX_SAFE_INTEGER,
+      "history",
+    );
     this.recoverMessages();
     const rows = this.queryMessages({
       peer,
       order: { time: "desc", id: "asc" },
-      cursor: { time: cursor[0], id: cursor[1] },
+      cursor,
       limit: limit + 1,
     });
     const messages = rows
@@ -364,12 +554,146 @@ export class Store {
       messages,
       nextCursor:
         rows.length > limit && last
-          ? Buffer.from(JSON.stringify([last.timestamp, last.id])).toString(
-              "base64url",
-            )
+          ? encodeCursor(last.timestamp, last.id)
           : undefined,
       coverage: "local-only",
       complete: false,
+    };
+  }
+
+  private publicDatabase() {
+    if (!(this.adapter instanceof SQLiteStorage))
+      throw new Error("Public replies require the internal SQLite database");
+    return this.adapter;
+  }
+
+  private publicReply(event: Event, status: OutboxState): PublicReply {
+    // Index only the references written by commentReply. Address and external
+    // roots have no event ID and need no parsing for a local history lookup.
+    const parents = event.tags.filter(([name]) => name === "e");
+    const roots = event.tags.filter(([name]) => name === "E");
+    const parentId = parents[0]?.[1];
+    const parentAuthor = parents[0]?.[3];
+    const rootId = roots[0]?.[1];
+    if (
+      event.kind !== 1111 ||
+      parents.length !== 1 ||
+      !hexKey(parentId) ||
+      !hexKey(parentAuthor) ||
+      roots.length > 1 ||
+      (roots.length === 1 && !hexKey(rootId))
+    )
+      throw new Error("Invalid public reply");
+    return {
+      id: event.id,
+      parentId,
+      parentAuthor,
+      ...(rootId ? { rootId } : {}),
+      timestamp: event.created_at * 1000,
+      text: event.content,
+      event,
+      status,
+    };
+  }
+
+  private recordPublicReply(event: Event, status: OutboxState) {
+    this.publicDatabase().savePublicReply(this.account, {
+      ...this.publicReply(event, status),
+      payload: this.encode(event, this.replyScope(event.id)),
+    });
+  }
+
+  // Older journals may still have signed, unsent replies when the index is created.
+  indexPendingReply(event: Event, author: string) {
+    if (this.publicDatabase().hasPublicReply(this.account, event.id)) return;
+    const verified = publicEvent(event);
+    if (!verified || verified.pubkey !== author)
+      throw new Error("Invalid pending public reply");
+    this.recordPublicReply(verified, "pending");
+  }
+
+  savePublicJournal(journal: unknown, event: Event, status: OutboxState) {
+    // Commit both changes before publication or removal from the retry queue.
+    // Do not run the independent DM handoff after committing this transaction.
+    this.publicDatabase().transaction(() => {
+      this.recordPublicReply(event, status);
+      this.saveMetadata("public-inputs", journal);
+    });
+  }
+
+  private replyScope(id: string) {
+    return `chirli:public-reply:${this.account}:${id}`;
+  }
+
+  private readPublicReply(row: StoredPublicReply, author: string): PublicReply {
+    const event = publicEvent(
+      this.decode<Event>(row.payload, this.replyScope(row.id)),
+    );
+    if (!event || event.id !== row.id || event.pubkey !== author)
+      throw new Error("Invalid stored public reply");
+    const reply = this.publicReply(event, row.status);
+    if (
+      reply.parentId !== row.parentId ||
+      reply.parentAuthor !== row.parentAuthor ||
+      reply.rootId !== (row.rootId ?? undefined) ||
+      reply.timestamp !== row.timestamp ||
+      !["pending", "relay-accepted"].includes(row.status)
+    )
+      throw new Error("Invalid public reply index");
+    return reply;
+  }
+
+  listPublicReplies(
+    author: string,
+    options: PublicReplyListOptions = {},
+    id?: string,
+  ): PublicReplyList {
+    const {
+      parentId,
+      parentAuthor,
+      rootId,
+      status,
+      since = 0,
+      until = Number.MAX_SAFE_INTEGER,
+    } = options;
+    for (const value of [parentId, parentAuthor, rootId])
+      if (value !== undefined && !hexKey(value))
+        throw new TypeError("Invalid public reply filter");
+    if (
+      status !== undefined &&
+      status !== "pending" &&
+      status !== "relay-accepted"
+    )
+      throw new TypeError("Invalid public reply status");
+    if (
+      !Number.isSafeInteger(since) ||
+      !Number.isSafeInteger(until) ||
+      since < 0 ||
+      since > until
+    )
+      throw new TypeError("Invalid public reply time range");
+    const limit = pageLimit(options.limit);
+    const cursor = decodeCursor(options.cursor, until, "public replies");
+    const rows = this.publicDatabase().queryPublicReplies(this.account, {
+      id,
+      parentId,
+      parentAuthor,
+      rootId,
+      status,
+      since,
+      until,
+      cursor,
+      limit: limit + 1,
+    });
+    const entries = rows
+      .slice(0, limit)
+      .map((row) => this.readPublicReply(row, author));
+    const last = entries.at(-1);
+    return {
+      entries,
+      ...(last && rows.length > limit
+        ? { nextCursor: encodeCursor(last.timestamp, last.id) }
+        : {}),
     };
   }
 

@@ -87,6 +87,23 @@ function storageBoundary(client: Client, storage: MessageStorage) {
 }
 void storageBoundary;
 
+function dashboardQueries(bot: Bot, peer: string, parentId: string) {
+  const summary = bot.getConversation(peer);
+  // @ts-expect-error A conversation summary has no message page.
+  void summary?.entries;
+  // @ts-expect-error Pagination belongs to listMessages.
+  bot.getConversation(peer, { limit: 10 });
+  bot.listMessages({
+    conversation: peer,
+    direction: "incoming",
+    order: "newest",
+  });
+  bot.listReplies(parentId, { limit: 10, cursor: "cursor" });
+  // @ts-expect-error Reply queries take only pagination options.
+  bot.listReplies(parentId, { direction: "outgoing" });
+}
+void dashboardQueries;
+
 function commandHandlers(bot: Bot, dynamic: BotCommandDefinition) {
   bot.command({ command: "implicit" }, () => {});
   // @ts-expect-error Commands require a definition object.

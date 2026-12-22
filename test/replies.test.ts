@@ -111,6 +111,20 @@ for (const mode of ["nip17", "nip4e"] as const) {
         undefined,
       );
 
+      for (const reader of [bot, sender]) {
+        const page = reader.listReplies(original.id, { limit: 1 });
+        assert.ok(page.nextCursor);
+        const next = reader.listReplies(original.id, {
+          limit: 1,
+          cursor: page.nextCursor,
+        });
+        assert.deepEqual(
+          new Set(
+            [...page.entries, ...next.entries].map(({ message }) => message.id),
+          ),
+          new Set([received[0].id, followUp.id]),
+        );
+      }
       const wraps = await senderWire.query(relays, { kinds: [1059] });
       assert.ok(wraps.length > 0);
       assert.ok(
@@ -217,6 +231,21 @@ test("recorded live replies resolve by ID on Bot; a handler can explicitly const
     assert.deepEqual(
       parents.map((parent) => parent?.id),
       [original.id, undefined],
+    );
+    assert.deepEqual(
+      bot.listReplies(original.id).entries.map(({ message }) => message.id),
+      [reply.id],
+    );
+    assert.throws(() => bot.listReplies(original.id, { limit: 0 }), TypeError);
+    assert.throws(
+      () => bot.listReplies(original.id, { cursor: "!" }),
+      TypeError,
+    );
+    assert.deepEqual(bot.listReplies("0".repeat(64)), { entries: [] });
+    assert.throws(() => bot.listReplies("invalid"), /parent message ID/);
+    assert.throws(
+      () => bot.listReplies(undefined as never),
+      /parent message ID/,
     );
     assert.equal(bot.getMessage("0".repeat(64)), undefined);
     assert.throws(() => bot.getMessage("invalid"), /Invalid message ID/);

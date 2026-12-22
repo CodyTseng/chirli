@@ -96,6 +96,7 @@ If your editor can’t find `process`, run `npm install -D @types/node@24` for t
 | --- | --- |
 | Answer public mentions | [Subscribe to notes and comments](docs/PUBLIC.md) · [Public replies and privacy](docs/PUBLIC.md#shared-context-and-privacy) |
 | Send a notification or a file | [Send a DM](docs/API.md#sending-and-history) · [Send a file](docs/API.md#send-a-private-file) · [Publish a post](docs/API.md#publish-events-and-public-posts) |
+| Build a dashboard | [DM conversations](docs/API.md#browse-private-conversations) · [Messages and replies](docs/API.md#query-messages-and-replies) · [Public replies](docs/API.md#query-public-replies) |
 | Connect an AI assistant | [Mock AI handler](https://github.com/CodyTseng/chirli/blob/main/examples/ai-handler.ts) · [Load context](docs/API.md#handler-context) · [Reply later](docs/API.md#replies-and-context-after-a-handler) |
 | Control access and storage | [Sender checks](docs/ACCESS.md) · [Sessions](docs/SESSIONS.md) · [Encrypted storage](docs/STORAGE.md#sqlite-and-encryption) |
 | Run a bot reliably | [Signers](docs/SIGNERS.md) · [Relays](docs/RELAYS.md) · [Recovery](docs/RECOVERY.md) · [Delivery and retries](docs/API.md#delivery-and-retries) |

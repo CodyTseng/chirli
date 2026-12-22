@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { Store } from "../src/store.js";
 import assert from "node:assert/strict";
 import { npubEncode } from "nostr-tools/nip19";
 import {
@@ -873,30 +875,30 @@ test("targeted fallback, truncation and depth bounds are explicit and never incl
 
 test("public journal write failures neither lose admission nor forget an ACKed exact outbox event", async () => {
   const { PublicInbox } = await import("../src/public-inbox.js");
-  let stored: unknown,
-    saves = 0,
+  let saves = 0,
     failAt = 0,
-    calls = 0;
+    calls = 0,
+    failClaim = true;
   const publications: Event[] = [];
-  const claimed = new Set<string>();
-  let failClaim = true;
-  const store = {
-    metadata: () => structuredClone(stored),
-    saveMetadata: (_key: string, value: unknown) => {
+  class UnreliableStore extends Store {
+    override saveMetadata(key: string, value: unknown) {
       if (++saves === failAt) throw new Error("local disk unavailable");
-      stored = structuredClone(value);
-    },
-    claimInput(id: string) {
+      super.saveMetadata(key, value);
+    }
+    override claimInput(id: string) {
       if (failClaim) throw new Error("local disk unavailable");
-      if (claimed.has(id)) return false;
-      claimed.add(id);
-      return true;
-    },
-  };
+      return super.claimInput(id);
+    }
+  }
   const identity = localNip17Identity();
+  const store = new UnreliableStore(
+    ":memory:",
+    generateSecretKey(),
+    identity.pubkey,
+  );
   const inbox = new PublicInbox(
     identity,
-    store as never,
+    store,
     graph([], {
       publish: async (_relays, event) => {
         publications.push(event);
@@ -917,6 +919,16 @@ test("public journal write failures neither lose admission nor forget an ACKed e
     assert.equal(inbox.admit(event, "live", urls[0]), "queued");
     await inbox.idle();
     assert.equal(calls, 1);
+    failAt = saves + 1;
+    await assert.rejects(
+      inbox.reply(
+        { event, relay: urls[0], conversation: `public:e:${event.id}` },
+        "unsaved",
+      ),
+      /disk/,
+    );
+    assert.equal(publications.length, 0);
+    assert.deepEqual(store.listPublicReplies(identity.pubkey).entries, []);
     // Reply insertion succeeds, then the ACK checkpoint fails. Retrying must keep the signed ID.
     failAt = saves + 2;
     const result = await inbox.reply(
@@ -925,11 +937,20 @@ test("public journal write failures neither lose admission nor forget an ACKed e
     );
     assert.equal(result.status, "pending");
     assert.equal(publications.length, 1);
+    assert.equal(
+      store.listPublicReplies(identity.pubkey).entries[0].status,
+      "pending",
+    );
     await inbox.flush();
     assert.equal(publications.length, 2);
     assert.equal(publications[0].id, publications[1].id);
+    assert.deepEqual(
+      store.listPublicReplies(identity.pubkey).entries.map((r) => r.status),
+      ["relay-accepted"],
+    );
   } finally {
     await inbox.idle();
+    store.close();
   }
 });
 
@@ -964,5 +985,180 @@ test("public middleware exceptions report operational failure without escaping r
   } finally {
     await bot.close();
     wire.close();
+  }
+});
+
+test("public replies persist across failed publication, restart and acceptance without leaking between accounts or modes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "chirli-reply-index-"));
+  const database = join(directory, "history.sqlite");
+  const storageKey = generateSecretKey();
+  const signer = nsecSigner(generateSecretKey()),
+    second = nsecSigner(generateSecretKey());
+  const parent = await note("original public input");
+  const network = new MemoryRelay();
+  let offline = true;
+  const attempts: string[] = [];
+  const open = (identity = signer, mode: "nip17" | "nip4e" = "nip17") =>
+    new Bot({
+      database,
+      storageKey,
+      signer: identity,
+      mode,
+      relays: urls,
+      transport: {
+        ...network.transport(),
+        async publish(_relays, event) {
+          if (event.kind === 1111) {
+            attempts.push(event.id);
+            if (offline) throw new Error("offline");
+          }
+        },
+      },
+    });
+  let bot = open();
+  try {
+    await bot.start();
+    const sent = await bot.reply(parent, "archived answer");
+    assert.equal(sent.status, "pending");
+    assert.deepEqual(
+      bot.listPublicReplies({ status: "pending" }).entries.map((r) => r.id),
+      [sent.id],
+    );
+    await bot.close();
+    // Simulate the prior release, which stored only the pending journal.
+    const legacy = new DatabaseSync(database);
+    try {
+      legacy.exec("DROP TABLE public_replies");
+    } finally {
+      legacy.close();
+    }
+    bot = open();
+    await assert.rejects(bot.start(), /offline/);
+    assert.equal(bot.getPublicReply(sent.id)?.status, "pending");
+    await bot.close();
+    offline = false;
+    bot = open();
+    await bot.start();
+    await bot.flushOutbox();
+    assert.ok(attempts.length >= 2 && attempts.every((id) => id === sent.id));
+    const record = bot.getPublicReply(sent.id);
+    assert.ok(record);
+    assert.equal(record.status, "relay-accepted");
+    assert.equal(record.parentAuthor, author.pubkey);
+    assert.equal(record.parentId, parent.id);
+    assert.equal(record.rootId, parent.id);
+    assert.equal(record.text, "archived answer");
+    record.event.content = "mutated";
+    assert.equal(bot.getPublicReply(sent.id)?.event.content, "archived answer");
+    await bot.react(parent);
+    assert.deepEqual(bot.listMessages().entries, []);
+    assert.deepEqual(bot.listConversations().entries, []);
+    assert.equal(bot.listPublicReplies().entries.length, 1);
+    assert.equal(bot.getPublicReply(parent.id), undefined);
+    assert.deepEqual(
+      bot.listPublicReplies({ parentAuthor: other.pubkey }).entries,
+      [],
+    );
+    assert.deepEqual(
+      bot.listPublicReplies({ since: record.timestamp + 1 }).entries,
+      [],
+    );
+    assert.equal(
+      bot.listPublicReplies({
+        since: record.timestamp,
+        until: record.timestamp,
+      }).entries.length,
+      1,
+    );
+    assert.throws(() => bot.getPublicReply("invalid"), TypeError);
+    for (const bad of [
+      { status: "done" },
+      { parentId: "bad" },
+      { parentAuthor: "bad" },
+      { rootId: "bad" },
+      { since: 3, until: 2 },
+      { limit: 101 },
+      { cursor: "!" },
+    ])
+      assert.throws(() => bot.listPublicReplies(bad as never), TypeError);
+    await bot.close();
+    for (const isolated of [open(second), open(signer, "nip4e")]) {
+      bot = isolated;
+      await bot.start();
+      assert.deepEqual(bot.listPublicReplies().entries, []);
+      await bot.close();
+    }
+    bot = open();
+    await bot.start();
+    assert.equal(bot.getPublicReply(sent.id)?.status, "relay-accepted");
+    const db = new DatabaseSync(database);
+    try {
+      const rows = db.prepare("SELECT payload FROM public_replies").all();
+      assert.equal(rows.length, 1);
+      assert.ok(!String(rows[0].payload).includes("archived answer"));
+      db.prepare("UPDATE public_replies SET parentId=?").run(other.pubkey);
+      assert.throws(() => bot.getPublicReply(sent.id), /index/);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await bot.close();
+    await signer.close();
+    await second.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("legacy replies with long article addresses recover without resolving the thread", async () => {
+  const { PublicInbox } = await import("../src/public-inbox.js");
+  const article = await author.sign({
+    kind: 30023,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [["d", "d".repeat(4026)]],
+    content: "article",
+  });
+  const root = threadStructure(article).root;
+  assert.ok(root);
+  assert.equal(root.address?.length, 4097);
+  const identity = localNip17Identity();
+  const pending = await identity.sign(commentReply(article, root, "legacy"));
+  // The input parser must still reject oversized thread lookups.
+  assert.throws(() => threadStructure(pending), /Malformed thread address/);
+  const store = new Store(":memory:", generateSecretKey(), identity.pubkey);
+  const published: string[] = [];
+  try {
+    store.saveMetadata("public-inputs", {
+      version: 2,
+      outbox: [{ event: pending, relays: urls }],
+    });
+    const inbox = new PublicInbox(
+      identity,
+      store,
+      graph([], {
+        async publish(_relays, event) {
+          published.push(event.id);
+        },
+      }).transport,
+      { relays: urls },
+      urls,
+      async () => {},
+      () => {},
+    );
+    const list = () =>
+      store.listPublicReplies(identity.pubkey, { parentId: article.id })
+        .entries;
+    assert.equal(list()[0].status, "pending");
+    await inbox.flush();
+    const fresh = await inbox.reply(inbox.target(article), "fresh");
+    await inbox.flush();
+    assert.deepEqual(published, [pending.id, fresh.id]);
+    assert.equal(list().length, 2);
+    for (const reply of list()) {
+      assert.equal(reply.parentAuthor, article.pubkey);
+      assert.equal(reply.rootId, undefined);
+      assert.equal(reply.status, "relay-accepted");
+    }
+  } finally {
+    store.close();
   }
 });

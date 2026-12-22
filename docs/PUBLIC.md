@@ -108,6 +108,8 @@ The internal SQLite store claims eligible public IDs before middleware. Public i
 
 Live attempts are serial per declared public root, and different roots can proceed concurrently. Returning early, failure or restart does not reopen a claim. A crash can interrupt an attempt or occur before its callback starts. Public replies and reactions use an independent outbox: after signing they are stored before publication, and `flushOutbox()` and reconnect retry the same signed event ID. At least one configured write or authenticated source relay must acknowledge a reply before it leaves the outbox. Additional recipient read relays are attempted in parallel on a best-effort basis. Applications own any durable business jobs and idempotency.
 
+Use [public reply queries](API.md#query-public-replies) to inspect the bot's outgoing text and file replies before or after acknowledgment. Filter by direct parent, root event, parent author, time or status. The retained reply includes its signed references. It does not contain a copy of the incoming post.
+
 ## Command definitions and references
 
 For a private command use `command({command:'ping',scopes:['kind:14']},handler)`. For trailing text declare `args:z.object({text:z.string().optional().meta({label:'Text',nipcdType:'text'})})`. Custom command identifiers are rejected; `d` is the command name. Renames are removal plus addition. Foreign protocol definitions retain their actual `d` values when decoded.

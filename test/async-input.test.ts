@@ -110,6 +110,14 @@ test("delayed DM replies and anchored threads match context before and after sam
       afterHandler.event.tags.find((tag) => tag[0] === "e")?.[1],
       target.id,
     );
+    const implicit = await bot.reply(target, "without wire reference");
+    await user.idle();
+    assert.equal(user.getMessage(implicit.id)?.localReplyTo, undefined);
+    assert.equal(user.getMessage(implicit.id)?.replyTo, undefined);
+    assert.equal(
+      received.at(-1)?.event.tags.some((tag) => tag[0] === "e"),
+      false,
+    );
     await bot.close();
     bot = make();
     register();
@@ -120,6 +128,46 @@ test("delayed DM replies and anchored threads match context before and after sam
     );
     await bot.reply(copy(target), "after restart", { replyTo: target.id });
     await user.idle();
+    const conversations = bot.listConversations();
+    assert.equal(conversations.entries.length, 1);
+    const summary = bot.getConversation(peer.pubkey);
+    assert.ok(summary);
+    assert.equal(summary.messageCount, 8);
+    assert.deepEqual(Object.keys(summary).sort(), [
+      "conversation",
+      "lastMessage",
+      "messageCount",
+    ]);
+    assert.equal(
+      summary.lastMessage.id,
+      conversations.entries[0].lastMessage.id,
+    );
+    const query = {
+      conversation: summary.conversation,
+      order: "newest",
+    } as const;
+    const page = bot.listMessages({ ...query, limit: 2 });
+    assert.equal(page.entries.length, 2);
+    assert.equal(page.entries[0].message.id, summary.lastMessage.id);
+    assert.ok(page.nextCursor);
+    assert.equal(
+      bot.listMessages({ ...query, cursor: page.nextCursor }).entries.length,
+      6,
+    );
+    assert.equal(bot.getConversation("0".repeat(64)), undefined);
+    assert.throws(() => bot.getConversation("bad"), TypeError);
+    const replies = bot.listReplies(target.id);
+    assert.deepEqual(
+      new Set(replies.entries.map(({ message }) => message.text)),
+      new Set([
+        "from context",
+        "after handler",
+        "without wire reference",
+        "after restart",
+      ]),
+    );
+    assert.equal(bot.getMessage(implicit.id)?.localReplyTo, target.id);
+    assert.equal(bot.getMessage(implicit.id)?.replyTo, undefined);
     const afterRestart = received.at(-1);
     assert.ok(afterRestart);
     assert.equal(afterRestart.text, "after restart");
@@ -266,6 +314,34 @@ for (const kind of [1, 1111])
       const explicit = published.at(-1);
       assert.ok(explicit);
       assert.deepEqual(explicit.relays, [write]);
+      const filter = {
+        rootId: root.id,
+        parentId: target.id,
+        parentAuthor: author.pubkey,
+        status: "relay-accepted" as const,
+        limit: 2,
+      };
+      const first = bot.listPublicReplies(filter);
+      assert.ok(first.nextCursor);
+      const next = bot.listPublicReplies({
+        ...filter,
+        cursor: first.nextCursor,
+      });
+      assert.equal(next.nextCursor, undefined);
+      assert.deepEqual(
+        new Set([...first.entries, ...next.entries].map((r) => r.id)),
+        new Set([
+          immediate.event.id,
+          afterHandler.event.id,
+          afterRestart.event.id,
+        ]),
+      );
+      assert.equal(bot.getPublicReply(explicit.event.id)?.parentId, unseen.id);
+      assert.equal(
+        bot.listPublicReplies({ parentId: root.id }).entries.length,
+        0,
+      );
+      assert.equal(bot.listPublicReplies().entries.length, 4);
     } finally {
       await bot.close();
       await rm(directory, { recursive: true, force: true });
